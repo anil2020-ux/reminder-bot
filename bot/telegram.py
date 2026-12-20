@@ -1,6 +1,6 @@
 from functools import partial
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
 from telegram.error import Forbidden, TelegramError
 from telegram.ext import (
     Application,
@@ -16,6 +16,12 @@ from . import private as private_menu
 from .commands import execute, group_for, observe
 from .db import DM
 from .scheduler import ClosedDM
+
+MENU_BUTTON = "📋 Task menu"
+MENU_KEYBOARD = ReplyKeyboardMarkup(
+    [[MENU_BUTTON]], resize_keyboard=True, is_persistent=True, one_time_keyboard=False
+)
+MENU_HINT = "Tap 📋 Task menu below to open your tasks anytime."
 
 
 def build(factory, token):
@@ -33,6 +39,9 @@ def build(factory, token):
             return
         with factory.begin() as s:
             group_for(s, "telegram", chat.id, None)
+        # Telegram allows only one markup per message. Install the bottom
+        # keyboard separately from the welcome message's inline links.
+        await context.bot.send_message(chat.id, MENU_HINT, reply_markup=MENU_KEYBOARD)
         url = f"https://t.me/{context.bot.username}?start={chat.id}"
         await context.bot.send_message(
             chat.id,
@@ -73,13 +82,21 @@ def build(factory, token):
             return
         chat = update.effective_chat
         private = chat.type == "private"
-        cmd, _, raw = msg.text.partition(" ")
-        cmd = cmd.split("@")[0][1:].lower()
+        shortcut = msg.text == MENU_BUTTON
+        if shortcut:
+            cmd, raw = "menu", ""
+        else:
+            cmd, _, raw = msg.text.partition(" ")
+            cmd = cmd.split("@")[0][1:].lower()
+        if not shortcut and (cmd == "menu" or (cmd == "start" and not private)):
+            await msg.reply_text(MENU_HINT, reply_markup=MENU_KEYBOARD, do_quote=False)
         chat_id = chat.id
         if cmd == "start" and private:
             with factory.begin() as s:
                 s.merge(DM(id=user.id))
-            await msg.reply_text("🔔 Private reminders are on.")
+            await msg.reply_text(
+                "🔔 Private reminders are on. " + MENU_HINT, reply_markup=MENU_KEYBOARD
+            )
             preferred = (
                 int(raw)
                 if raw.startswith("-")
@@ -211,7 +228,8 @@ def build(factory, token):
             filters.ChatType.PRIVATE
             & filters.UpdateType.MESSAGE
             & filters.TEXT
-            & ~filters.COMMAND,
+            & ~filters.COMMAND
+            & ~filters.Text([MENU_BUTTON]),
             partial(private_menu.reply, factory),
         ),
         group=1,
@@ -224,6 +242,15 @@ def build(factory, token):
         CallbackQueryHandler(
             partial(verify, factory),
             pattern=r"^verify:(approve|reject):[1-9][0-9]{0,17}$",
+        ),
+        group=1,
+    )
+    app.add_handler(
+        MessageHandler(
+            filters.UpdateType.MESSAGE
+            & (filters.ChatType.PRIVATE | filters.ChatType.GROUPS)
+            & filters.Text([MENU_BUTTON]),
+            handle,
         ),
         group=1,
     )

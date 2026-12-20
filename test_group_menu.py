@@ -70,7 +70,7 @@ class BoardTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Secret", forged.edit_message_text.call_args.args[0])
         welcome = await self.tap("board:open")
         welcome.edit_message_text.assert_not_awaited()
-        self.assertEqual(self.msg.reply_text.await_count, 2)
+        self.assertEqual(self.msg.reply_text.await_count, 3)
 
     async def test_filters_and_refresh(self):
         self.now.return_value += 2 * 86400
@@ -114,3 +114,34 @@ class BoardTest(unittest.IsolatedAsyncioTestCase):
         options = self.msg.reply_text.call_args.kwargs
         self.assertFalse(options["do_quote"])
         self.assertEqual(options["parse_mode"], "HTML")
+
+    async def test_bottom_menu_opens_shared_board_without_reinstalling(self):
+        from telegram import Update
+
+        from bot.telegram import MENU_BUTTON
+
+        app = build(self.db, "123:test")
+        await app.handlers[0][-1].callback(self.update, self.ctx)
+        keyboard = self.msg.reply_text.await_args_list[0].kwargs["reply_markup"]
+        self.assertTrue(keyboard.is_persistent)
+        self.assertEqual(keyboard.keyboard[0][0].text, MENU_BUTTON)
+        self.msg.reply_text.reset_mock()
+        update = Update.de_json(
+            {
+                "update_id": 2,
+                "message": {
+                    "message_id": 2,
+                    "date": 123456,
+                    "chat": {"id": -1, "type": "supergroup"},
+                    "from": {"id": 22, "is_bot": False, "first_name": "Bob"},
+                    "text": MENU_BUTTON,
+                },
+            },
+            app.bot,
+        )
+        matches = [h for h in app.handlers[1] if h.check_update(update)]
+        self.assertEqual(len(matches), 1)
+        self.msg.text = MENU_BUTTON
+        await matches[0].callback(self.update, self.ctx)
+        self.msg.reply_text.assert_awaited_once()
+        self.assertIn("Kitchen", self.msg.reply_text.await_args.args[0])

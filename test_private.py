@@ -232,3 +232,36 @@ class PrivateFlow(unittest.IsolatedAsyncioTestCase):
         await self.tap("Dishes")
         await self.tap("Approve")
         self.assertIn("verified", self.screen)
+
+    async def test_bottom_menu_shortcut_interrupts_task_input(self):
+        from telegram import Update
+
+        from bot.telegram import MENU_BUTTON
+
+        await self.open()
+        keyboard = self.msg.reply_text.await_args_list[0].kwargs["reply_markup"]
+        self.assertTrue(keyboard.is_persistent)
+        self.assertTrue(keyboard.resize_keyboard)
+        self.assertFalse(keyboard.one_time_keyboard)
+        self.assertEqual(keyboard.keyboard[0][0].text, MENU_BUTTON)
+        await self.tap("Create Task")
+        update = Update.de_json(
+            {
+                "update_id": 1,
+                "message": {
+                    "message_id": 1,
+                    "date": 123456,
+                    "chat": {"id": 1, "type": "private"},
+                    "from": {"id": 1, "is_bot": False, "first_name": "Alice"},
+                    "text": MENU_BUTTON,
+                },
+            },
+            self.app.bot,
+        )
+        matches = [h for h in self.app.handlers[1] if h.check_update(update)]
+        self.assertEqual(len(matches), 1)
+        self.msg.text = MENU_BUTTON
+        await matches[0].callback(self.update, self.context)
+        self.assertIn("Admin", self.screen)
+        self.assertIsNone(self.context.user_data["menu"]["step"])
+        self.assertEqual(self.context.user_data["menu"]["fields"], {})

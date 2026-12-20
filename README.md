@@ -50,6 +50,19 @@ SMTP alone can deliver existing tasks. Restart after changing credentials.
   recipient** in To. Obtain consent before adding addresses. Each reminder
   uses one multipart plain text and HTML message.
 
+## Bottom shortcut on mobile and desktop
+
+Send /menu once in an existing group to display **📋 Task menu** for everyone.
+New groups get the keyboard when the bot joins. In private chat, press Start
+or send /menu once. Tap the button to open the board in the group or the
+private dashboard in a DM. Opening the dashboard discards an unfinished form.
+
+Telegram decides where the reply keyboard appears. If hidden, tap the
+keyboard icon beside the message box. A tap sends the button label as a
+normal message visible to the chat. In groups, make the bot an admin or
+turn off privacy mode so it receives that text. Send /menu to restore
+the keyboard if another bot replaces it. Existing commands still work.
+
 ## Shared Telegram menu
 
 Send /menu in the group or tap **Group tasks** in a new welcome message.
