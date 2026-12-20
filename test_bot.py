@@ -1,0 +1,181 @@
+import asyncio
+import os
+import unittest
+from datetime import UTC, datetime
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, patch
+
+from sqlalchemy import select
+
+from bot import discord, email, telegram
+from bot.commands import execute
+from bot.db import Delivery, Task, database
+from bot.scheduler import ClosedDM, Worker, collect
+
+NOW = int(datetime(2030, 1, 31, 9, tzinfo=UTC).timestamp())
+
+
+class BotTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.f = database("sqlite://")
+        self.clock = patch("time.time", return_value=NOW - 3600)
+        self.now = self.clock.start()
+        self.addCleanup(self.clock.stop)
+        self.cmd("join")
+        self.cmd("settings", "timezone=UTC")
+        self.cmd("settings", "member id=1 email=a@example.com discord=10")
+        self.cmd("settings", "member name=B email=b@example.com")
+        self.cmd("settings", "member name=C")
+
+    def cmd(self, action, raw="", user=1, admin=True):
+        return execute(
+            self.f, "telegram", -100, None, user, "Alice", admin, action, raw
+        )
+
+    def add(self, extra=""):
+        result = self.cmd(
+            "add", 'title="Wash dishes" assigned=1,2,3 due=2030-01-31T09:00 ' + extra
+        )
+        self.assertIn("#1 Wash dishes", result)
+
+    def test_rotation_and_authorization(self):
+        self.add("recurrence=monthly")
+        self.assertIn("admin", self.cmd("edit", "1 title=X", admin=False))
+        self.assertIn("assignee", self.cmd("skip", "1", 5, False))
+        self.assertIn("B (#2) | 2030-02-28", self.cmd("skip", "1", 1, False))
+        self.assertIn("C (#3) | 2030-03-31", self.cmd("done", "1"))
+        self.assertIn("Alice (#1)", self.cmd("done", "1"))
+        self.assertIn("B (#2)", self.cmd("edit", "1 assigned=2"))
+        self.assertEqual("No matching tasks.", self.cmd("list", "mine"))
+        self.assertIn("Deleted", self.cmd("delete", "1"))
+
+    def test_edit_and_restart(self):
+        self.add("offsets=1h,30m,0")
+        self.cmd("edit", "1 assigned=2,3 due=2030-01-31T10:00 recurrence=2h")
+        collect(self.f, NOW - 3600)
+        collect(self.f, NOW + 1900)
+        collect(self.f, NOW + 1900)
+        collect(self.f, NOW + 3600)
+        with self.f() as s:
+            rows = list(s.scalars(select(Delivery).order_by(Delivery.id)))
+            self.assertEqual([r.offset for r in rows], [1800, 0])
+            self.assertIn("Assigned to B", rows[0].payload["text"])
+            task = s.get(Task, 1)
+            self.assertEqual(task.owner.name, "C")
+            self.assertEqual(task.due, NOW + 10800)
+
+    def test_invalid(self):
+        self.assertIn("positive", self.cmd("list", "-1"))
+        self.assertIn("timezone", self.cmd("settings", "timezone=Bad"))
+        self.assertIn("email", self.cmd("settings", "member id=1 email=bad").lower())
+        self.assertIn("future", self.cmd("add", "title=X assigned=1 due=bad"))
+        self.assertEqual(self.cmd("list"), "No matching tasks.")
+
+    async def test_welcome_and_fanout(self):
+        app = telegram.build(self.f, "123:test")
+        discord.Client(self.f)
+        ctx = NS(bot=NS(username="examplebot", send_message=AsyncMock()))
+        event = NS(
+            chat=NS(type="group", id=-100),
+            old_chat_member=NS(status="left"),
+            new_chat_member=NS(status="member"),
+        )
+        await app.handlers[0][0].callback(NS(my_chat_member=event), ctx)
+        button = ctx.bot.send_message.call_args.kwargs["reply_markup"].inline_keyboard[
+            0
+        ][0]
+        self.assertEqual(button.url, "https://t.me/examplebot?start=-100")
+        code = self.cmd("settings", "code").split()[-1]
+        result = execute(
+            self.f, "discord", 99, 88, 10, "A", True, "settings", "link " + code
+        )
+        self.assertIn("Linked", result)
+        self.cmd("settings", "enabled=email,telegram,discord")
+        self.add('offsets=1h,0 description="<clean>"')
+        sent = []
+
+        async def send(channel, data):
+            sent.append(channel)
+            if channel == "discord_dm":
+                raise ClosedDM
+            if channel == "discord" and sent.count(channel) == 1:
+                raise OSError
+            if channel == "telegram":
+                self.assertIn("tg://user?id=1", data["text"])
+            if channel == "email":
+                with patch.dict(os.environ, SMTP_FROM="bot@example.com"):
+                    msg = email.message(data)
+                self.assertEqual(msg["To"], "a@example.com, b@example.com")
+                self.assertNotIn("Bcc", msg)
+                self.assertEqual(msg["Subject"], "[Reminder] Wash dishes - 2030-01-31")
+                self.assertIn("&lt;clean&gt;", msg.get_body("html").get_content())
+                self.assertIn("<clean>", msg.get_body("plain").get_content())
+
+        async def run():
+            worker = Worker(
+                self.f, dict.fromkeys(["telegram", "discord", "email"], send)
+            )
+            await worker.tick()
+            await asyncio.gather(*worker.jobs)
+
+        await run()
+        self.assertCountEqual(sent, ["discord", "discord_dm", "email", "telegram"])
+        self.now.return_value += 6
+        await run()
+        self.assertEqual(sent.count("discord"), 2)
+        self.assertEqual(len(sent), 5)
+        msg = NS(text="/start -100", sender_chat=None, reply_text=AsyncMock())
+        await app.handlers[0][-1].callback(
+            NS(
+                effective_chat=NS(type="private", id=1),
+                effective_message=msg,
+                effective_user=NS(id=1, is_bot=False),
+            ),
+            ctx,
+        )
+        self.now.return_value = NOW
+        await run()
+        await run()
+        self.assertCountEqual(
+            sent[5:], ["discord", "discord_dm", "email", "telegram", "telegram_dm"]
+        )
+        with self.f() as s:
+            self.assertEqual(
+                len(list(s.scalars(select(Delivery).where(Delivery.state == "sent")))),
+                7,
+            )
+
+    def test_downtime_advances_and_limits_channels(self):
+        self.cmd("settings", "enabled=email,telegram")
+        self.add("recurrence=daily offsets=1h,30m,0 channels=email")
+        collect(self.f, NOW + 3 * 86400 + 20)
+        collect(self.f, NOW + 3 * 86400 + 25)
+        with self.f() as session:
+            task = session.get(Task, 1)
+            self.assertEqual(task.due, NOW + 4 * 86400)
+            self.assertEqual(task.owner.name, "B")
+            row = session.scalars(select(Delivery)).one()
+            self.assertEqual((row.channel, row.offset), ("email", 0))
+            self.assertIn("Alice", row.payload["text"])
+
+    async def test_backoff_stops_after_three_retries(self):
+        self.add()
+        self.now.return_value = NOW
+        sender = AsyncMock(side_effect=OSError)
+        worker = Worker(self.f, {"telegram": sender})
+        for elapsed, count in [
+            (0, 1),
+            (4, 1),
+            (5, 2),
+            (14, 2),
+            (15, 3),
+            (34, 3),
+            (35, 4),
+            (100, 4),
+        ]:
+            self.now.return_value = NOW + elapsed
+            await worker.tick()
+            await asyncio.gather(*worker.jobs)
+            self.assertEqual(sender.await_count, count)
+        with self.f() as session:
+            self.assertEqual(session.scalars(select(Delivery)).one().state, "failed")

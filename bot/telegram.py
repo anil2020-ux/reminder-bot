@@ -1,0 +1,162 @@
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import Forbidden, TelegramError
+from telegram.ext import (
+    Application,
+    ChatMemberHandler,
+    CommandHandler,
+    MessageHandler,
+    filters,
+)
+
+from .commands import execute, group_for, observe
+from .db import DM
+from .scheduler import ClosedDM
+
+
+def build(factory, token):
+    app = Application.builder().token(token).build()
+
+    async def welcome(update, context):
+        event = update.my_chat_member
+        chat = event.chat
+        if chat.type not in ("group", "supergroup"):
+            return
+        if event.old_chat_member.status not in (
+            "left",
+            "kicked",
+        ) or event.new_chat_member.status not in ("member", "administrator"):
+            return
+        with factory.begin() as s:
+            group_for(s, "telegram", chat.id, None)
+        url = f"https://t.me/{context.bot.username}?start={chat.id}"
+        await context.bot.send_message(
+            chat.id,
+            f"I track shared tasks and rotating turns. Use /join and /tasks. Tap Start bot for private reminders. Group ID: {chat.id}",
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("Start bot", url=url)]]
+            ),
+        )
+
+    async def track(update, context):
+        chat = update.effective_chat
+        event = update.chat_member
+        if event and event.new_chat_member.status in ("left", "kicked"):
+            return
+        users = (
+            [event.new_chat_member.user]
+            if event
+            else [update.effective_user, *update.effective_message.new_chat_members]
+        )
+        with factory.begin() as s:
+            g = group_for(s, "telegram", chat.id, None)
+            for user in users:
+                if user and not user.is_bot:
+                    observe(g, "telegram", user.id, user.full_name)
+
+    async def handle(update, context):
+        msg = update.effective_message
+        user = update.effective_user
+        if not user or user.is_bot or msg.sender_chat:
+            return
+        chat = update.effective_chat
+        private = chat.type == "private"
+        cmd, _, raw = msg.text.partition(" ")
+        cmd = cmd.split("@")[0][1:].lower()
+        chat_id = chat.id
+        if cmd == "start" and private:
+            with factory.begin() as s:
+                s.merge(DM(id=user.id))
+            await msg.reply_text("Private reminders enabled. Use /join in your group.")
+            return
+        if private:
+            ident, _, raw = raw.strip().partition(" ")
+            if (
+                cmd != "settings"
+                or not ident.startswith("-")
+                or not ident[1:].isascii()
+                or not ident[1:].isdigit()
+                or len(ident) > 19
+            ):
+                await msg.reply_text(
+                    "Use group commands in the group. Admins: /settings -GROUP_ID options"
+                )
+                return
+            chat_id = int(ident)
+        elif cmd == "start":
+            await msg.reply_text(
+                f"Use /join, /tasks or /mytasks. Start private reminders: https://t.me/{context.bot.username}?start={chat_id}"
+            )
+            return
+        elif cmd == "settings" and raw.strip():
+            await msg.reply_text(
+                f"For privacy, DM me /settings {chat_id} options. Remove sensitive messages from this chat."
+            )
+            return
+        action = {
+            "tasks": "list",
+            "mytasks": "list",
+            "addtask": "add",
+            "edittask": "edit",
+            "deletetask": "delete",
+        }.get(cmd, cmd)
+        if cmd == "mytasks":
+            raw = "mine"
+        admin = False
+        if action not in ("list", "join"):
+            try:
+                record = await context.bot.get_chat_member(chat_id, user.id)
+                admin = record.status in ("administrator", "creator")
+            except TelegramError:
+                if action not in ("done", "skip"):
+                    await msg.reply_text(
+                        "Cannot verify admin. Check group ID and bot admin rights."
+                    )
+                    return
+        result = execute(
+            factory,
+            "telegram",
+            chat_id,
+            None,
+            user.id,
+            user.full_name,
+            admin,
+            action,
+            raw,
+        )
+        for start in range(0, len(result), 3500):
+            await msg.reply_text(result[start : start + 3500])
+
+    app.add_handler(ChatMemberHandler(welcome, ChatMemberHandler.MY_CHAT_MEMBER))
+    app.add_handler(ChatMemberHandler(track, ChatMemberHandler.CHAT_MEMBER))
+    app.add_handler(
+        MessageHandler(filters.ChatType.GROUPS & filters.UpdateType.MESSAGE, track),
+        group=-1,
+    )
+    app.add_handler(
+        CommandHandler(
+            [
+                "start",
+                "join",
+                "tasks",
+                "mytasks",
+                "addtask",
+                "edittask",
+                "deletetask",
+                "done",
+                "skip",
+                "settings",
+            ],
+            handle,
+            filters=filters.UpdateType.MESSAGE,
+        )
+    )
+    return app
+
+
+async def send(bot, channel, data):
+    try:
+        await bot.send_message(data["recipient"], data["text"], parse_mode="HTML")
+    except Forbidden as exc:
+        if channel == "telegram_dm":
+            raise ClosedDM from exc
+        raise

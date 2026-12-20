@@ -1,0 +1,141 @@
+# Group Task Reminder Bot
+
+One Python process manages one-time and recurring tasks for multiple groups.
+Each group can connect one Discord server and channel, one Telegram chat,
+and an email list built from its members.
+
+## Install and run
+
+Use Python 3.11+ from the repository root.
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+cp -n .env.example .env
+python -m unittest -v
+# Configure .env as described below before starting
+python -m bot
+```
+
+Run one instance per database. Keep the process running and persist the SQLite
+file across deployments. SQLAlchemy creates tables on startup. See schema.sql
+for the equivalent initial SQLite schema. For PostgreSQL, create an empty
+database and use DATABASE_URL=postgresql+psycopg://user:password@host/dbname
+instead. TIMEZONE sets the initial IANA zone for new groups. Keep .env, logs
+(recipient IDs and addresses), and the database private.
+
+Configure at least one chat bot to manage tasks. Leave unused tokens empty.
+SMTP alone can deliver existing tasks. Restart after changing credentials.
+
+- **Discord** — Create an application and bot in the Developer Portal, enable
+  Server Members Intent and set DISCORD_TOKEN. The client requests guilds
+  and members. Install with bot and applications.commands scopes, View Channel
+  and Send Messages. Global slash commands may take time to appear. Run
+  /settings in the desired channel first. Users with Manage Server administer
+  tasks. To switch channels, run /settings with options discord=CHANNEL_ID
+  in the new channel (enable Developer Mode to copy IDs).
+- **Telegram** — Create a bot with @BotFather and set TELEGRAM_TOKEN. Use
+  polling without another poller or webhook. Add it to the group with send
+  rights. Promote it to admin for chat_member updates and reliable admin
+  checks. Admin status or disabling privacy via /setprivacy lets it observe
+  ordinary messages. Telegram cannot enumerate all members. Ask existing
+  members to send /join. Tap the welcome message's Start bot button and
+  press Start in private to opt into DMs across groups. A private /start
+  also works. The link doesn't grant group membership. Blocked DMs are
+  disabled until /start is sent again.
+- **Email** — Set SMTP_HOST, SMTP_FROM, SMTP_PORT (587 for STARTTLS or 465
+  with SMTP_SSL=true), SMTP_USER and SMTP_PASSWORD as required by your
+  provider. Use an authorized sender. **Every address is visible to every
+  recipient** in To. Obtain consent before adding addresses. Each reminder
+  uses one multipart plain text and HTML message.
+
+## Admin setup
+
+Discord examples use the options field of /settings (ephemeral).
+On Telegram send settings privately to the bot with the group ID from
+the welcome message, e.g. `/settings -1001234567890 members`. Group
+/settings without options shows current settings to admins.
+
+1. To link chats, issue `code` in the group whose settings and tasks you
+   want to keep. An admin on the other platform enters `link CODE` within
+   ten minutes. Only share the code privately with a trusted admin. Redeem
+   in a standalone chat with no tasks and only automatically observed
+   accounts. Linking enables the new platform and imports those accounts.
+   Both platforms' admins can now manage the shared group.
+2. Use `members` to find internal member IDs. Talking to the Telegram bot
+   or invoking a Discord command registers that account. Match accounts
+   manually. To transfer a Discord ID from member 4 to member 1, first
+   use `member id=4 discord=-`, then
+   `member id=1 discord=123456789012345678 email=alice@example.com`.
+   Reassign tasks from the old record if needed. Create a new member with
+   `member name="Sam Lee" telegram=123456 email=sam@example.com`.
+   Use a dash to clear an optional identity or email. Only add verified IDs.
+   Without a platform ID the reminder shows the name and cannot mention
+   or DM the person on that platform.
+3. Set `timezone=Europe/London offsets=1d,1h,0 enabled=discord,telegram,email`.
+   Use a subset to disable channels or `enabled=none` to pause notifications.
+   New groups default to their first chat and at-due reminders. Changing
+   timezone preserves existing due instants. The new zone applies to display,
+   future calendar calculations and date input.
+
+## Task commands
+
+| Telegram | Discord | Input |
+| --- | --- | --- |
+| /addtask | /task add | fields |
+| /edittask | /task edit | task ID then fields |
+| /deletetask | /task delete | task ID |
+| /tasks | /task list | all, upcoming, mine, or internal member ID |
+| /mytasks | /task list | use mine on Discord |
+| /done | /task done | task ID |
+| /skip | /task skip | task ID |
+
+Admins create, edit and delete. Everyone can list. Only admins or the current
+assignee can complete or skip. Member filters match the current turn.
+Use the slash command's separate task_id and fields options on Discord.
+Telegram examples (replace dates and IDs as needed):
+
+```
+/addtask title="Wash dishes" assigned=1,2,3 due=2030-08-10T18:00 recurrence=weekly offsets=1d,1h,0 description="Include pans"
+/edittask 1 assigned=2 due=2030-08-11T10:00 channels=telegram,email
+/edittask 1 description="" offsets=default channels=default recurrence=3d
+/tasks upcoming
+/done 1
+```
+
+Title, assigned and due are required for creation. Quote values containing
+spaces. Use a single ID for fixed assignment or a comma-separated rotation
+in turn order. Editing assigned starts at the first listed person. Status
+accepts pending, done or skipped. Closing a repeat immediately advances it
+to the next pending occurrence. Reopen a one-off with status=pending and
+a new future due date. A channels override selects from enabled group channels.
+Offsets are lead times (up to ten) with 0 for due time. Intervals use m, h,
+d or w from one minute through 366 days.
+
+Recurrence defaults to none. Daily, weekly and monthly use local calendar
+time, with short months clamped to their last day. Custom intervals use
+elapsed time. Enter a future local date through 2100. Nonexistent local input
+times are rejected and ambiguous times use the first occurrence.
+
+## Delivery and recovery
+
+APScheduler checks SQLite or PostgreSQL every five seconds. Edits affect the
+next scan. A restart picks up pending tasks and queued retries. For a pending
+occurrence with several elapsed offsets only the latest is queued. Overdue
+repeats advance through missed turns to the first future date. One-offs
+remain actionable. Already queued messages have a snapshot of the reminder.
+
+Each occurrence, offset and destination type has a unique delivery record,
+including separate DMs. Failures retry independently after 5, 10 and 20
+seconds (plus polling latency). Closed DMs are terminal. Partial SMTP failures
+retry only refused envelope recipients. Inspect reminders_sent.state and the
+service logs for failures. Confirmed deliveries aren't replayed. A crash or
+timeout between provider acceptance and database confirmation can still cause
+duplicates because these services do not offer transactional delivery.
+
+Tests run offline with simulated provider calls. To verify real credentials,
+use a private test group with consenting recipients, link accounts, enable
+all three channels, start Telegram DMs, and create a one-off task due in
+two minutes with offsets=0. Check both chat mentions, both DMs and one
+email with the full To list.
