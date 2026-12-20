@@ -154,7 +154,10 @@ def summary(t):
     return f"#{t.id} {t.title} | {t.owner.name} (#{t.owner.id}) | {local(t):%Y-%m-%d %H:%M %Z} | {t.recurrence} | {t.status}"
 
 
-def execute(factory, platform, chat, channel, uid, name, admin, action, raw=""):
+def execute(
+    factory, platform, chat, channel, uid, name, admin, action, raw="", *, ui=None
+):
+    describe = ui.card if ui else summary
     try:
         now = int(time.time())
         args = shlex.split(raw)
@@ -163,6 +166,8 @@ def execute(factory, platform, chat, channel, uid, name, admin, action, raw=""):
             actor = observe(g, platform, uid, name)
             s.flush()
             if action == "join":
+                if ui:
+                    return f"✅ <b>You’re registered</b> · Member #{actor.id}\nOpen /menu to see the group’s tasks."
                 return f"Joined as member #{actor.id}."
             if action == "list":
                 query = select(Task).where(Task.group_id == g.id).order_by(Task.due)
@@ -175,18 +180,18 @@ def execute(factory, platform, chat, channel, uid, name, admin, action, raw=""):
                 )
                 if len(args) > 1:
                     raise ValueError("Use all, upcoming, mine or a member ID.")
-                return (
-                    "\n".join(
-                        summary(t)
-                        for t in s.scalars(query)
-                        if not who or t.owner == who
-                    )
-                    or "No matching tasks."
-                )
+                return ("\n\n" if ui else "\n").join(
+                    describe(t) for t in s.scalars(query) if not who or t.owner == who
+                ) or "No matching tasks."
             if not admin and action not in ("done", "skip"):
                 raise ValueError("Group admin required.")
             if action == "settings":
-                return settings(s, g, platform, args, now, channel)
+                if ui and not args:
+                    return ui.settings(g)
+                if ui and args == ["members"]:
+                    return "\n\n".join(ui.member(p) for p in g.members) or "No members."
+                message = settings(s, g, platform, args, now, channel)
+                return ui.notice(message) if ui else message
             if action == "add":
                 fields = parse(args)
                 if not {"title", "due", "assigned"} <= fields.keys():
@@ -212,7 +217,7 @@ def execute(factory, platform, chat, channel, uid, name, admin, action, raw=""):
                     ):
                         row.state = "cancelled"
                     s.delete(task)
-                    return "Deleted."
+                    return "🗑 <b>Task deleted</b>" if ui else "Deleted."
                 if action in ("done", "skip"):
                     if task.status != "pending":
                         raise ValueError("Already closed.")
@@ -233,6 +238,6 @@ def execute(factory, platform, chat, channel, uid, name, admin, action, raw=""):
                     ):
                         row.state = "cancelled"
             s.flush()
-            return summary(task)
+            return ui.result(action, task) if ui else summary(task)
     except ValueError as exc:
-        return str(exc)
+        return ui.notice(str(exc)) if ui else str(exc)

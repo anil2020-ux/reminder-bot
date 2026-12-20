@@ -11,7 +11,7 @@ from telegram.ext import (
     filters,
 )
 
-from . import group_menu
+from . import group_menu, telegram_ui
 from . import private as private_menu
 from .commands import execute, group_for, observe
 from .db import DM
@@ -36,7 +36,8 @@ def build(factory, token):
         url = f"https://t.me/{context.bot.username}?start={chat.id}"
         await context.bot.send_message(
             chat.id,
-            f"I track shared tasks and rotating turns. Use /join and /menu. Tap Start bot for private reminders. Group ID: {chat.id}",
+            f"👋 <b>Welcome to your task board</b>\n\n/join to register for turns\n/menu to see what’s due and who’s next\n\nTap <b>Start bot</b> to get private reminders.\n<i>Group ID</i>  <code>{chat.id}</code>",
+            parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(
                 [
                     [InlineKeyboardButton("Start bot", url=url)],
@@ -78,7 +79,7 @@ def build(factory, token):
         if cmd == "start" and private:
             with factory.begin() as s:
                 s.merge(DM(id=user.id))
-            await msg.reply_text("Private reminders enabled.")
+            await msg.reply_text("🔔 Private reminders are on.")
             preferred = (
                 int(raw)
                 if raw.startswith("-")
@@ -95,7 +96,11 @@ def build(factory, token):
             elif cmd == "menu":
                 text, markup = group_menu.render(factory, chat_id, context.bot.username)
                 await msg.reply_text(
-                    text, reply_markup=markup, disable_web_page_preview=True
+                    text,
+                    do_quote=False,
+                    parse_mode="HTML",
+                    reply_markup=markup,
+                    disable_web_page_preview=True,
                 )
             return
         if private:
@@ -114,7 +119,19 @@ def build(factory, token):
             chat_id = int(ident)
         elif cmd == "start":
             await msg.reply_text(
-                f"Use /join, /tasks or /mytasks. Start private reminders: https://t.me/{context.bot.username}?start={chat_id}"
+                "👋 <b>Group tasks</b>\n\n/join to register\n/menu to browse tasks\n/mytasks to check your turns",
+                parse_mode="HTML",
+                do_quote=False,
+                reply_markup=InlineKeyboardMarkup(
+                    [
+                        [
+                            InlineKeyboardButton(
+                                "🔔 Start private reminders",
+                                url=f"https://t.me/{context.bot.username}?start={chat_id}",
+                            )
+                        ]
+                    ]
+                ),
             )
             return
         elif cmd == "settings" and raw.strip():
@@ -152,9 +169,12 @@ def build(factory, token):
             admin,
             action,
             raw,
+            ui=telegram_ui,
         )
-        for start in range(0, len(result), 3500):
-            await msg.reply_text(result[start : start + 3500])
+        for page in telegram_ui.pages(result):
+            await msg.reply_text(
+                page, parse_mode="HTML", do_quote=False, disable_web_page_preview=True
+            )
 
     app.add_handler(ChatMemberHandler(welcome, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(ChatMemberHandler(track, ChatMemberHandler.CHAT_MEMBER))

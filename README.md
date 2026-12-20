@@ -54,7 +54,7 @@ SMTP alone can deliver existing tasks. Restart after changing credentials.
 
 Send /menu in the group or tap **Group tasks** in a new welcome message.
 Anyone can browse **All tasks**, **Upcoming**, **Overdue**, and **Rotations**.
-Tap a title for its description and turn order. The board uses the group's
+Tap **View details** or a numbered task button for its description and turn order. The board uses the group's
 timezone and shows the current assignee, next person, status and recurrence.
 Repeating tasks advance when due, so overdue items are normally one-offs.
 
@@ -90,7 +90,8 @@ git pull --ff-only origin main
    and channels. Regular members can use **View Tasks** and **My Tasks**.
    Existing group commands still work.
 
-Only buttons in the latest menu are active. Send /cancel or /menu to
+The private home screen shows your open task count and the earliest open task.
+Button taps update the current screen. Only buttons in the latest menu are active. Send /cancel or /menu to
 discard an unfinished task. Restarting clears unfinished menus. Saved
 tasks remain in the database.
 

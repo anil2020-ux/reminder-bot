@@ -61,7 +61,9 @@ class PrivateFlow(unittest.IsolatedAsyncioTestCase):
         buttons = self.buttons()
         matches = [token for label, token in buttons.items() if text in label]
         self.assertEqual(len(matches), 1, (self.screen, buttons, text))
-        self.update.callback_query = NS(data=matches[0], answer=AsyncMock())
+        self.update.callback_query = NS(
+            data=matches[0], answer=AsyncMock(), edit_message_text=self.msg.reply_text
+        )
         await self.app.handlers[1][0].callback(self.update, self.context)
 
     async def type_text(self, text):
@@ -151,3 +153,32 @@ class PrivateFlow(unittest.IsolatedAsyncioTestCase):
         await self.tap("Office")
         await self.tap("Members")
         self.assertNotIn("Bob", self.screen)
+
+    async def test_admin_dashboard_and_presets(self):
+        await self.open()
+        self.assertIn("Admin", self.screen)
+        self.assertIn("assigned to you", self.screen)
+        self.assertEqual(
+            len(
+                self.msg.reply_text.call_args.kwargs["reply_markup"].inline_keyboard[0]
+            ),
+            2,
+        )
+        await self.tap("Settings")
+        self.assertIn("At due time", self.screen)
+        await self.tap("Default reminders")
+        await self.tap("30 minutes before")
+        self.assertIn("Settings saved", self.screen)
+        await self.tap("Menu")
+        await self.tap("Create Task")
+        self.assertIn("1 of 6", self.screen)
+        await self.type_text("Wash <cups> & dishes")
+        self.assertIn("Wash &lt;cups&gt; &amp; dishes", self.screen)
+        await self.tap("Alice")
+        await self.tap("Continue")
+        await self.tap("Every 3 days")
+        await self.tap("Tomorrow")
+        await self.tap("10 PM")
+        await self.tap("Group defaults")
+        self.assertIn("30 minutes before", self.screen)
+        self.assertIn("Every 3 days", self.screen)

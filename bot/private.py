@@ -3,13 +3,15 @@
 import secrets
 import shlex
 from datetime import date, datetime, timedelta
+from html import escape
 
 from dateutil.tz import datetime_exists
 from sqlalchemy import select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 
-from .commands import execute, observe, summary
+from . import telegram_ui as ui
+from .commands import execute, observe
 from .db import Group, Member, Settings, Task
 from .tasks import channels, duration, label, offsets, zone
 
@@ -51,23 +53,37 @@ class Menu:
         self.factory = factory
         self.user = update.effective_user
         self.msg = update.effective_message
+        self.edit_message = None
         self.bot = context.bot
         self.state = context.user_data.setdefault("menu", {})
 
-    async def show(self, text, choices=(), step=None, home=True):
+    async def show(self, text, choices=(), step=None, home=True, columns=1):
         actions = {}
-        rows = []
-        for title, action in [*choices, *([HOME] if home else [])]:
+        buttons = []
+        for title, action in choices:
             token = "menu:" + secrets.token_urlsafe(9)
             actions[token] = action
-            rows.append([InlineKeyboardButton(title[:60], callback_data=token)])
+            buttons.append(InlineKeyboardButton(title[:60], callback_data=token))
+        rows = [buttons[i : i + columns] for i in range(0, len(buttons), columns)]
+        if home:
+            token = "menu:" + secrets.token_urlsafe(9)
+            actions[token] = "home"
+            rows.append([InlineKeyboardButton(HOME[0], callback_data=token)])
         self.state.update(actions=actions, step=step)
-        for start in range(0, len(text) - 3500, 3500):
-            await self.msg.reply_text(text[start : start + 3500])
-        await self.msg.reply_text(
-            text[((len(text) - 1) // 3500) * 3500 :],
-            reply_markup=InlineKeyboardMarkup(rows) if rows else None,
-        )
+        parts = list(ui.pages(text))
+        for index, part in enumerate(parts):
+            markup = (
+                InlineKeyboardMarkup(rows) if rows and index == len(parts) - 1 else None
+            )
+            options = {
+                "parse_mode": "HTML",
+                "reply_markup": markup,
+                "disable_web_page_preview": True,
+            }
+            if self.edit_message and index == 0:
+                await self.edit_message(part, **options)
+            else:
+                await self.msg.reply_text(part, do_quote=False, **options)
 
     async def groups(self, preferred=None):
         self.state.clear()
@@ -103,7 +119,11 @@ class Menu:
                 "No verified groups yet. Send /join in your group, make the bot an admin, then send /menu here.",
                 home=False,
             )
-        await self.show("Choose a group", choices, home=False)
+        await self.show(
+            "🏠 <b>Choose a group</b>\nEach group has its own schedule.",
+            choices,
+            home=False,
+        )
 
     async def role(self, chat):
         record = await self.bot.get_chat_member(chat, self.user.id)
@@ -126,6 +146,7 @@ class Menu:
             self.admin,
             action,
             raw,
+            ui=ui,
         )
 
     async def dispatch(self, action, value=None):
@@ -159,6 +180,21 @@ class Menu:
                 s.flush()
             self.group_id = group.id
             self.tz = zone(group.timezone)
+            self.defaults = group.offsets
+            if action == "home":
+                pending = list(
+                    s.scalars(
+                        select(Task)
+                        .where(Task.group_id == group.id, Task.status == "pending")
+                        .order_by(Task.due)
+                    )
+                )
+                overview = f"{len(pending)} open · {sum(t.owner.telegram == self.user.id for t in pending)} assigned to you"
+                upcoming = (
+                    ui.card(pending[0])
+                    if pending
+                    else "No open tasks. Enjoy the break!"
+                )
             self.people = {str(p.id): p.name for p in group.members}
         if action == "home":
             st.update(fields={}, task=None, selected=[], timezone=None)
@@ -166,28 +202,48 @@ class Menu:
             if self.admin:
                 choices.extend(
                     [
-                        ("👥 Members", "members"),
-                        ("➕ Create Task", "create"),
+                        ("＋ Create Task", "create"),
                         ("✏️ Edit Task", "edit"),
-                        ("🗑 Delete Task", "delete"),
+                        ("👥 Members", "members"),
                         ("⚙️ Settings", "settings"),
+                        ("🗑 Delete Task", "delete"),
                     ]
                 )
-            choices.append(("Switch group", "groups"))
+            choices.append(("⇄ Switch group", "groups"))
+            role = "Admin" if self.admin else "Member"
             return await self.show(
-                f"🏠 {st['name']}\n{self.tz.key}", choices, home=False
+                f"🏠 <b>{escape(st['name'])}</b>\n{role}  ·  {escape(self.tz.key)}\n\n{overview}\n\n<b>First on the list</b>\n<blockquote>{upcoming}</blockquote>",
+                choices,
+                home=False,
+                columns=2,
             )
-        if action in ("mine", "list"):
-            return await self.show(
-                self.command("list", action if action == "mine" else "all")
-            )
-        if not self.admin:
+        if isinstance(action, tuple) and action[0] == "browse":
+            _, action, value = action
+        if not self.admin and action not in ("mine", "list"):
             return await self.show("Group admin required.")
-        if action == "members":
-            return await self.show(
-                self.command("settings", "members"),
-                [("Add or update member", "member")],
+        if action in ("mine", "list", "members"):
+            index = value or 0
+            if action == "members":
+                title = f"👥 Members  ·  {len(self.people)}"
+                items = self.command("settings", "members").split("\n\n")
+            else:
+                title = "🙋 My tasks" if action == "mine" else "📋 Group tasks"
+                items = self.command(
+                    "list", "mine" if action == "mine" else "all"
+                ).split("\n\n")
+            if index >= len(items):
+                index = 0
+            choices = []
+            if index:
+                choices.append(("‹ Previous", ("browse", action, index - 4)))
+            if index + 4 < len(items):
+                choices.append(("Next ›", ("browse", action, index + 4)))
+            if action == "members":
+                choices.append(("Add or update member", "member"))
+            body = "\n\n".join(
+                f"<blockquote>{item}</blockquote>" for item in items[index : index + 4]
             )
+            return await self.show(f"<b>{title}</b>\n\n" + body, choices)
         if action == "settings":
             return await self.show(
                 self.command("settings"),
@@ -195,19 +251,47 @@ class Menu:
                     ("Timezone", "timezone"),
                     ("Default reminders", "defaults"),
                     ("Enabled channels", "enabled"),
-                    ("Advanced settings", "advanced"),
+                    ("Link groups", "advanced"),
                 ],
+                columns=2,
             )
+        if isinstance(action, tuple) and action[0] == "setting":
+            _, action, value = action
         if action in ("member", "timezone", "defaults", "enabled", "advanced"):
             hints = {
-                "member": 'Enter name="Sam Lee" telegram=123456 or id=2 email=sam@example.com to update.',
+                "member": 'To add someone, send\n<code>name="Sam Lee" telegram=123456</code>\n\nTo update a member, send\n<code>id=2 email=sam@example.com</code>',
                 "timezone": "Enter an IANA timezone like America/Chicago.",
-                "defaults": "Enter reminders like 1h,0.",
+                "defaults": "Type <code>1h,0</code> for one hour before and at the due time.\nUse m for minutes, h for hours or d for days.",
                 "enabled": "Enter enabled channels, e.g. telegram or telegram,email or none.",
-                "advanced": "Enter settings options, e.g. code or link CODE.",
+                "advanced": "Send <code>code</code> to create a private code or <code>link CODE</code> to redeem one.",
             }
             if value is None:
-                return await self.show(hints[action], step=action)
+                titles = {
+                    "member": "Member details",
+                    "timezone": "Time zone",
+                    "defaults": "Default reminders",
+                    "enabled": "Delivery channels",
+                    "advanced": "Link groups",
+                }
+                examples = {
+                    "defaults": REMINDERS,
+                    "timezone": [
+                        ("US Central", "America/Chicago"),
+                        ("US Eastern", "America/New_York"),
+                        ("US Mountain", "America/Denver"),
+                        ("US Pacific", "America/Los_Angeles"),
+                    ],
+                    "advanced": [("Create link code", "code")],
+                }
+                return await self.show(
+                    f"⚙️ <b>{titles[action]}</b>\n\n" + hints[action],
+                    [
+                        (name, ("setting", action, v))
+                        for name, v in examples.get(action, [])
+                    ],
+                    step=action,
+                    columns=2 if action == "timezone" else 1,
+                )
             raw = {"member": "member " + value, "advanced": value}.get(
                 action,
                 arguments({"offsets" if action == "defaults" else action: value}),
@@ -224,7 +308,11 @@ class Menu:
                     )
                 ]
             return await self.page(
-                "Choose a task" if choices else "No tasks yet.", choices, 0
+                f"<b>{action.title()} task</b>\nChoose a task below."
+                if choices
+                else "No tasks yet.",
+                choices,
+                0,
             )
         if isinstance(action, tuple):
             op, *args = action
@@ -236,16 +324,17 @@ class Menu:
                     task = s.get(Task, tid)
                     if not task or task.group_id != self.group_id:
                         return await self.show("Task no longer available.")
-                    text = summary(task)
+                    text = ui.card(task, detail=True)
                 if mode == "delete":
                     return await self.show(
-                        "Delete this task?\n" + text,
-                        [("Confirm deletion", ("remove", tid))],
+                        "🗑 <b>Delete this task?</b>\nThis cannot be undone.\n\n" + text,
+                        [("Confirm deletion", ("remove", tid)), ("Cancel", "home")],
                     )
                 st.update(task=tid, fields={}, selected=[], timezone=None)
                 return await self.show(
                     text + "\nChoose a field to edit.",
                     [(name, key) for key, name in FIELDS.items()],
+                    columns=2,
                 )
             if op == "remove":
                 return await self.show(self.command("delete", str(args[0])))
@@ -290,16 +379,28 @@ class Menu:
 
     async def prompt(self, key, prefix=""):
         today = datetime.now(self.tz).date()
+        steps = ["title", "assigned", "recurrence", "date", "time", "offsets"]
+        heading = (
+            "Edit task"
+            if self.state.get("task")
+            else f"New task  ·  {steps.index(key) + 1} of 6"
+        )
+        if self.state["fields"].get("title"):
+            heading += f"  ·  {escape(self.state['fields']['title'])}"
+        prompt_title = FIELDS.get(key, "Time")
+        prefix = f"<i>{heading}</i>\n<b>{prompt_title}</b>\n\n" + (
+            "⚠️ " + escape(prefix) if prefix else ""
+        )
         if key == "assigned":
             chosen = self.state["selected"]
             people = [
                 (f"{'✓ ' if uid in chosen else ''}{name} (#{uid})", ("pick", uid))
                 for uid, name in self.people.items()
             ]
-            order = " → ".join(self.people.get(i, "?") for i in chosen)
+            order = escape(" → ".join(self.people.get(i, "?") for i in chosen)[:1600])
             return await self.page(
                 prefix
-                + "Tap people in rotation order. Tap again to remove.\n"
+                + "Choose one person or tap several in turn order. Tap again to remove.\n\n"
                 + (order or "Ask missing people to /join in the group."),
                 people,
                 0,
@@ -308,11 +409,11 @@ class Menu:
                 else [],
             )
         prompts = {
-            "title": "What is the task name?",
-            "recurrence": "How often? Or type an interval like 3d.",
+            "title": "Type a short name like <i>Take out the trash</i>.",
+            "recurrence": "Choose a schedule or type <code>3d</code> for every 3 days.",
             "date": f"First due date in {self.tz.key}? Choose below or type YYYY-MM-DD.",
-            "time": "What time? Enter 8:00 PM or 20:00.",
-            "offsets": "When should reminders arrive? Or type 1d,1h,0.",
+            "time": f"Choose a time or type <code>8:00 PM</code> or <code>20:00</code>.\n{self.tz.key}",
+            "offsets": f"Choose when to notify the group.\nDefault: {ui.reminders(self.defaults)}\n\nFor custom timing, type <code>1d,1h,0</code> for one day before, one hour before and at the due time.",
             "description": "Enter a description or tap Clear.",
             "channels": "Enter channels like telegram,email or use group defaults.",
             "status": "Choose status. Done or skipped advances a repeating task.",
@@ -321,14 +422,27 @@ class Menu:
             "recurrence": [
                 ("Once", "none"),
                 ("Daily", "daily"),
+                ("Every 3 days", "3d"),
                 ("Weekly", "weekly"),
+                ("Every 2 weeks", "2w"),
                 ("Monthly", "monthly"),
             ],
             "date": [
                 ("Today", str(today)),
                 ("Tomorrow", str(today + timedelta(days=1))),
+                *[
+                    (d.strftime("%a, %b %d"), str(d))
+                    for d in (today + timedelta(days=n) for n in range(2, 8))
+                ],
             ],
-            "time": [("8 AM", "08:00"), ("6 PM", "18:00"), ("8 PM", "20:00")],
+            "time": [
+                ("8 AM", "08:00"),
+                ("12 PM", "12:00"),
+                ("5 PM", "17:00"),
+                ("6 PM", "18:00"),
+                ("8 PM", "20:00"),
+                ("10 PM", "22:00"),
+            ],
             "offsets": [*REMINDERS, ("Group defaults", "default")],
             "description": [("Clear", "")],
             "channels": [("Group defaults", "default")],
@@ -338,6 +452,11 @@ class Menu:
             prefix + prompts[key],
             [(name, ("input", key, val)) for name, val in presets.get(key, [])],
             step=key,
+            columns=2
+            if key in ("recurrence", "date")
+            else 3
+            if key in ("time", "status")
+            else 1,
         )
 
     async def accept(self, key, value):
@@ -385,17 +504,21 @@ class Menu:
         }
         if not st["task"] and key in following:
             return await self.prompt(following[key])
-        lines = [f"Review • {st['name']} ({self.tz.key})"]
+        lines = [f"📝 <b>Review task</b>\n{escape(st['name'])}  ·  {self.tz.key}\n"]
         if st["task"]:
             lines.append(f"Edit task #{st['task']}")
         for field, val in fields.items():
             if field == "assigned":
                 val = " → ".join(self.people.get(i, "?") for i in val.split(","))
             elif field == "offsets":
-                val = next((name for name, code in REMINDERS if code == val), val)
+                val = ui.reminders(self.defaults if val == "default" else offsets(val))
             elif field == "due":
-                val = val.replace("T", " ")
-            lines.append(f"{FIELDS.get(field, 'Due')}: {val or '(clear)'}")
+                val = ui.when(datetime.fromisoformat(val).replace(tzinfo=self.tz))
+            elif field == "recurrence":
+                val = ui.repeat(val)
+            lines.append(
+                f"<b>{FIELDS.get(field, 'Due')}</b>  {escape(val[:1600]) or '(clear)'}"
+            )
         await self.show("\n".join(lines), [("✅ Save", "save")])
 
 
@@ -409,6 +532,7 @@ async def button(factory, update, context):
         return await query.answer("Old button. Use the latest message or /menu.")
     await query.answer()
     menu.state["actions"] = {}
+    menu.edit_message = query.edit_message_text
     await menu.dispatch(action)
 
 

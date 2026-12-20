@@ -9,9 +9,9 @@ from telegram import InlineKeyboardMarkup
 from telegram.error import BadRequest
 
 from .db import Settings, Task, Turn
-from .tasks import local
+from .telegram_ui import card
 
-PAGE_SIZE = 6
+PAGE_SIZE = 4
 VIEWS = {
     "all": "📋 All tasks",
     "upcoming": "📅 Upcoming",
@@ -25,25 +25,6 @@ def link(title, view="all", page=0, task=0):
     return Button(title, callback_data=f"board:{view}:{page}:{task}")
 
 
-def describe(task, detail=False):
-    due = local(task)
-    lines = [
-        f"#{task.id} {task.title} · {task.status}",
-        f"{task.owner.name} · {due:%b %d, %Y %H:%M %Z} · {task.recurrence}",
-    ]
-    if len(task.rotation) > 1:
-        order = task.rotation[task.turn :] + task.rotation[: task.turn]
-        if detail:
-            lines.append(
-                "Turn order: " + " → ".join(turn.member.name for turn in order)[:1800]
-            )
-        else:
-            lines.append("Next: " + order[1].member.name)
-    if detail and task.description:
-        lines.append(task.description)
-    return "\n".join(lines)
-
-
 def render(factory, chat, username, view="all", page=0, task_id=0):
     rows = []
     with factory() as session:
@@ -53,7 +34,7 @@ def render(factory, chat, username, view="all", page=0, task_id=0):
         query = select(Task).where(Task.group_id == group_id)
         if task_id:
             task = session.scalar(query.where(Task.id == task_id))
-            text = describe(task, True) if task else "Task no longer available."
+            text = card(task, detail=True) if task else "Task no longer available."
             rows.append([link("‹ Back to list", view, page)])
         else:
             now = int(time.time())
@@ -70,30 +51,59 @@ def render(factory, chat, username, view="all", page=0, task_id=0):
                     .limit(PAGE_SIZE + 1)
                 )
             )
-            lines = [f"{VIEWS[view]} · Page {page + 1}"]
-            for task in tasks[:PAGE_SIZE]:
-                lines.append(describe(task))
+            heading = f"<b>{VIEWS[view]}</b>"
+            paginated = bool(page or len(tasks) > PAGE_SIZE)
+            if paginated:
+                heading += f"  ·  Page {page + 1}"
+            if tasks:
+                lines = [heading]
+                for task in tasks[:PAGE_SIZE]:
+                    lines.append(f"<blockquote>{card(task)}</blockquote>")
                 rows.append(
-                    [link(f"#{task.id} · {task.title[:45]}", view, page, task.id)]
+                    [
+                        link(
+                            "View details  ›" if len(tasks) == 1 else f"#{task.id}  ›",
+                            view,
+                            page,
+                            task.id,
+                        )
+                        for task in tasks[:PAGE_SIZE]
+                    ]
                 )
-            if not tasks:
-                lines.append("No tasks on this page." if page else "No matching tasks.")
-            text = "\n\n".join(lines)
+                text = "\n\n".join(lines)
+            else:
+                empty = {
+                    "all": "No tasks yet. An admin can create one in the private menu.",
+                    "overdue": "All caught up. Nothing is overdue.",
+                    "upcoming": "Nothing scheduled yet.",
+                    "rotation": "No shared turns yet. Assign several people to a task to start a rotation.",
+                }
+                text = (
+                    heading
+                    + "\n\n"
+                    + ("No more tasks on this page." if page else empty[view])
+                )
             nav = []
             if page:
                 nav.append(link("‹ Previous", view, page - 1))
             nav.append(link("↻ Refresh", view, page))
             if len(tasks) > PAGE_SIZE:
                 nav.append(link("Next ›", view, page + 1))
-            rows.append(nav)
-    buttons = [link(name, key) for key, name in VIEWS.items()]
+            if len(tasks) == 1 and not paginated:
+                rows[-1].extend(nav)
+            else:
+                rows.append(nav)
+    buttons = [
+        link("✓ " + name.split(" ", 1)[1] if key == view and not task_id else name, key)
+        for key, name in VIEWS.items()
+    ]
     rows.extend(
         [
             buttons[:2],
             buttons[2:],
             [
                 Button(
-                    "🔒 My tasks & private menu",
+                    "🔒 Open private menu",
                     url=f"https://t.me/{username}?start={chat}",
                 )
             ],
@@ -109,7 +119,11 @@ async def button(factory, update, context):
         await query.answer()
         text, markup = render(factory, chat.id, context.bot.username)
         return await query.message.reply_text(
-            text, reply_markup=markup, disable_web_page_preview=True
+            text,
+            do_quote=False,
+            parse_mode="HTML",
+            reply_markup=markup,
+            disable_web_page_preview=True,
         )
     match = ROUTE.fullmatch(query.data)
     if not chat or chat.type not in ("group", "supergroup") or not match:
@@ -120,7 +134,7 @@ async def button(factory, update, context):
     )
     try:
         await query.edit_message_text(
-            text, reply_markup=markup, disable_web_page_preview=True
+            text, parse_mode="HTML", reply_markup=markup, disable_web_page_preview=True
         )
     except BadRequest as error:
         if "message is not modified" not in str(error).lower():

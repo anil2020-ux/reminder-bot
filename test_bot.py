@@ -59,7 +59,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         with self.f() as s:
             rows = list(s.scalars(select(Delivery).order_by(Delivery.id)))
             self.assertEqual([r.offset for r in rows], [1800, 0])
-            self.assertIn("Assigned to B", rows[0].payload["text"])
+            self.assertIn("Assigned to <b>B</b>", rows[0].payload["text"])
             task = s.get(Task, 1)
             self.assertEqual(task.owner.name, "C")
             self.assertEqual(task.due, NOW + 10800)

@@ -101,3 +101,16 @@ class BoardTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Next ›", [b.text for row in keys.inline_keyboard for b in row])
         second, _ = render(self.db, -1, "testbot", page=1)
         self.assertIn("Task5", second)
+
+    async def test_compact_rotation_card(self):
+        self.cmd("edit", '1 title="Trash & <bins>" recurrence=3d due=2030-01-02T22:00')
+        text, keys = render(self.db, -1, "testbot", "rotation")
+        self.assertIn("<b>Trash &amp; &lt;bins&gt;</b>", text)
+        self.assertIn("Every 3 days", text)
+        self.assertIn("10:00 PM UTC", text)
+        self.assertNotIn("Page 1", text)
+        self.assertEqual(len(keys.inline_keyboard[0]), 2)
+        await build(self.db, "123:test").handlers[0][-1].callback(self.update, self.ctx)
+        options = self.msg.reply_text.call_args.kwargs
+        self.assertFalse(options["do_quote"])
+        self.assertEqual(options["parse_mode"], "HTML")

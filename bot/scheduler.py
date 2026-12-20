@@ -1,12 +1,12 @@
 import asyncio
 import logging
 import time
-from html import escape
 
 from sqlalchemy import select
 
 from .db import DM, Delivery, Task
 from .tasks import advance, local
+from .telegram_ui import card
 
 log = logging.getLogger(__name__)
 
@@ -35,25 +35,21 @@ def payload(t, channel, recipient):
     p = t.owner
     due = local(t)
     who = p.name
-    safe = str
-    if channel.startswith("telegram"):
-        safe = escape
-        who = escape(p.name)
-        if p.telegram:
-            who = f'<a href="tg://user?id={p.telegram}">{who}</a>'
     if channel.startswith("discord") and p.discord:
         who = f"<@{p.discord}>"
-    lines = [safe(t.title), f"Assigned to {who}", f"Due {due:%Y-%m-%d %H:%M %Z}"]
+    lines = [t.title, f"Assigned to {who}", f"Due {due:%Y-%m-%d %H:%M %Z}"]
     if t.description:
-        lines.append(safe(t.description))
+        lines.append(t.description)
     if len(t.rotation) > 1:
         following = t.rotation[(t.turn + 1) % len(t.rotation)].member
-        lines.append("Next: " + safe(following.name))
+        lines.append("Next: " + following.name)
     return {
         "title": t.title,
         "date": str(due.date()),
         "recipient": recipient,
-        "text": "\n".join(lines),
+        "text": card(t, reminder=True)
+        if channel.startswith("telegram")
+        else "\n".join(lines),
         "mention": p.discord,
     }
 
