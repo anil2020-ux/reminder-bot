@@ -64,7 +64,7 @@ def member(session, group, value):
     return person
 
 
-def advance(task, now):
+def advance(task, now, *, rotate_once=False):
     rule = task.recurrence
     if rule == "none":
         return
@@ -86,7 +86,7 @@ def advance(task, now):
         period = duration(rule)
         steps = max(1, (now - task.due) // period + 1)
         task.due += steps * period
-    task.turn = (task.turn + steps) % len(task.rotation)
+    task.turn = (task.turn + (1 if rotate_once else steps)) % len(task.rotation)
     task.status = "pending"
 
 
@@ -142,5 +142,3 @@ def edit(session, task, fields, now):
         if fields["status"] not in ("done", "skipped", "pending"):
             raise ValueError("Use pending, done or skipped.")
         task.status = fields["status"]
-        if task.status != "pending":
-            advance(task, now)

@@ -56,7 +56,7 @@ Send /menu in the group or tap **Group tasks** in a new welcome message.
 Anyone can browse **All tasks**, **Upcoming**, **Overdue**, and **Rotations**.
 Tap **View details** or a numbered task button for its description and turn order. The board uses the group's
 timezone and shows the current assignee, next person, status and recurrence.
-Repeating tasks advance when due, so overdue items are normally one-offs.
+Overdue includes unfinished Telegram turns, including repeats.
 
 Navigation changes the shared message for everyone. Pin the message for easy
 access and tap **Refresh** on a list to fetch the latest changes. Use **My
@@ -163,13 +163,29 @@ time, with short months clamped to their last day. Custom intervals use
 elapsed time. Enter a future local date through 2100. Nonexistent local input
 times are rejected and ambiguous times use the first occurrence.
 
+## Telegram group encouragement
+
+For tasks with Telegram enabled, the current turn stays pending after the due
+time. The group gets a friendly mention one hour after the deadline and every
+hour after that, including overnight, until the turn is closed. This also applies
+to existing overdue tasks when you upgrade. The configured reminder offsets
+still control ordinary reminders. Follow-ups and appreciation go to the group
+only, without extra private messages, Discord posts or email.
+
+The assignee or an admin can send `/done 2` or `/skip 2` in the group for task
+#2. Admins can also use **Edit Task → Status** in the private menu, review
+the group message, and tap **Save**. Done thanks the person who handled
+the turn, and skipped sends encouragement. The next person takes the first
+future date on the original schedule. Missed dates never consume extra turns.
+
 ## Delivery and recovery
 
 APScheduler checks SQLite or PostgreSQL every five seconds. Edits affect the
 next scan. A restart picks up pending tasks and queued retries. For a pending
-occurrence with several elapsed offsets only the latest is queued. Overdue
-repeats advance through missed turns to the first future date. One-offs
-remain actionable. Already queued messages have a snapshot of the reminder.
+occurrence with several elapsed offsets only the latest is queued. If multiple hourly
+check-ins were missed, only the latest is posted to the Telegram group.
+Repeats without Telegram delivery still advance automatically when due.
+One-offs remain actionable. Already queued messages have a snapshot of the reminder.
 
 Each occurrence, offset and destination type has a unique delivery record,
 including separate DMs. Failures retry independently after 5, 10 and 20

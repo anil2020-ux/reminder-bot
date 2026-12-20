@@ -6,7 +6,8 @@ from sqlalchemy import select
 
 from .db import Delivery, Group, Member, Settings, Task
 from .email import address
-from .tasks import channels, edit, label, local, member, number, offsets, zone
+from .encouragement import destination, enqueue
+from .tasks import advance, channels, edit, label, local, member, number, offsets, zone
 
 
 def group_for(s, platform, chat, channel):
@@ -227,8 +228,9 @@ def execute(
                 else:
                     raise ValueError("Unknown action.")
                 previous_due = task.due
+                previous_status = task.status
                 edit(s, task, fields, now)
-                if previous_due != task.due or task.status != "pending":
+                if previous_due != task.due or task.status != previous_status:
                     for row in s.scalars(
                         select(Delivery).where(
                             Delivery.task_id == task.id,
@@ -237,6 +239,14 @@ def execute(
                         )
                     ):
                         row.state = "cancelled"
+                if task.status != previous_status and task.status in (
+                    "done",
+                    "skipped",
+                ):
+                    # Capture the outgoing person before the turn advances.
+                    enqueue(s, task, task.status, now)
+            if task.status != "pending":
+                advance(task, now, rotate_once=bool(destination(task)))
             s.flush()
             return ui.result(action, task) if ui else summary(task)
     except ValueError as exc:

@@ -13,6 +13,7 @@ from telegram.error import TelegramError
 from . import telegram_ui as ui
 from .commands import execute, observe
 from .db import Group, Member, Settings, Task
+from .encouragement import destination, message
 from .tasks import channels, duration, label, offsets, zone
 
 HOME = ("🏠 Menu", "home")
@@ -325,6 +326,12 @@ class Menu:
                     if not task or task.group_id != self.group_id:
                         return await self.show("Task no longer available.")
                     text = ui.card(task, detail=True)
+                    st["original_turn"] = (task.due, task.owner.id, task.status)
+                    st["announcements"] = {
+                        status: message(task, status)
+                        for status in ("done", "skipped")
+                        if destination(task) and status != task.status
+                    }
                 if mode == "delete":
                     return await self.show(
                         "🗑 <b>Delete this task?</b>\nThis cannot be undone.\n\n" + text,
@@ -356,6 +363,19 @@ class Menu:
                 return await self.show(
                     "Group timezone changed. Please restart from the menu."
                 )
+            if st["task"] and "status" in st["fields"]:
+                with self.factory() as session:
+                    current = session.get(Task, st["task"])
+                    changed = (
+                        not current
+                        or current.group_id != self.group_id
+                        or st.get("original_turn")
+                        != (current.due, current.owner.id, current.status)
+                    )
+                if changed:
+                    return await self.show(
+                        "This turn changed. Open the task again to review the current assignee."
+                    )
             raw = arguments(st["fields"])
             result = (
                 self.command("edit", f"{st['task']} {raw}")
@@ -519,6 +539,9 @@ class Menu:
             lines.append(
                 f"<b>{FIELDS.get(field, 'Due')}</b>  {escape(val[:1600]) or '(clear)'}"
             )
+        if key == "status" and value in st.get("announcements", {}):
+            lines.append("\n<b>Telegram group preview</b>")
+            lines.append("<blockquote>" + st["announcements"][value] + "</blockquote>")
         await self.show("\n".join(lines), [("✅ Save", "save")])
 
 

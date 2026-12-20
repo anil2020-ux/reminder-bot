@@ -61,6 +61,12 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([r.offset for r in rows], [1800, 0])
             self.assertIn("Assigned to <b>B</b>", rows[0].payload["text"])
             task = s.get(Task, 1)
+            self.assertEqual(task.owner.name, "B")
+            self.assertEqual(task.due, NOW + 3600)
+        self.now.return_value = NOW + 3600
+        self.cmd("done", "1")
+        with self.f() as s:
+            task = s.get(Task, 1)
             self.assertEqual(task.owner.name, "C")
             self.assertEqual(task.due, NOW + 10800)
 
@@ -187,3 +193,89 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sender.await_count, count)
         with self.f() as session:
             self.assertEqual(session.scalars(select(Delivery)).one().state, "failed")
+
+    async def test_group_thanks_go_to_original_owner(self):
+        self.add("recurrence=daily")
+        self.cmd("edit", "1 status=done")
+        sender = AsyncMock(return_value=None)
+        worker = Worker(self.f, {"telegram": sender})
+        for _ in range(2):
+            await worker.tick()
+            await asyncio.gather(*worker.jobs)
+        sender.assert_awaited_once()
+        channel, payload = sender.await_args.args
+        self.assertEqual(channel, "telegram_done")
+        self.assertEqual(payload["recipient"], -100)
+        self.assertIn("tg://user?id=1", payload["text"])
+        self.assertIn("Wash dishes", payload["text"])
+        self.assertIn("B (#2)", self.cmd("list"))
+
+    def test_skip_message_and_duplicate_status(self):
+        self.add()
+        self.cmd("edit", "1 status=skipped")
+        self.cmd("edit", "1 status=skipped")
+        with self.f() as session:
+            delivery = session.scalars(select(Delivery)).one()
+            self.assertEqual(delivery.channel, "telegram_skipped")
+            self.assertEqual(delivery.state, "queued")
+            self.assertIn("Skipped", delivery.payload["text"])
+
+    async def test_hourly_until_closed(self):
+        self.add("recurrence=daily")
+        sender = AsyncMock(return_value=None)
+
+        async def run(at):
+            self.now.return_value = at
+            worker = Worker(self.f, {"telegram": sender})
+            await worker.tick()
+            await asyncio.gather(*worker.jobs)
+
+        await run(NOW)
+        await run(NOW + 3599)
+        self.assertEqual(sender.await_count, 1)
+        await run(NOW + 3600)
+        await run(NOW + 3605)
+        self.assertEqual(sender.await_count, 2)
+        first = sender.await_args.args[1]["text"]
+        self.assertIn("Still pending", first)
+        await run(NOW + 7200)
+        self.assertEqual(sender.await_count, 3)
+        self.assertNotEqual(first, sender.await_args.args[1]["text"])
+        await run(NOW + 86400 * 3 + 1)
+        self.assertEqual(sender.await_count, 4)
+        self.assertIn("Alice", sender.await_args.args[1]["text"])
+        self.cmd("done", "1", admin=False)
+        await run(NOW + 86400 * 3 + 6)
+        await run(NOW + 86400 * 3 + 3601)
+        self.assertEqual(sender.await_count, 5)
+        self.assertIn("Done", sender.await_args.args[1]["text"])
+        with self.f() as session:
+            task = session.get(Task, 1)
+            self.assertEqual(task.due, NOW + 86400 * 4)
+            self.assertEqual(task.owner.name, "B")
+
+    def test_overdue_oneoff_and_cancel(self):
+        self.add()
+        collect(self.f, NOW + 5 * 3600)
+        collect(self.f, NOW + 5 * 3600 + 30)
+        self.cmd("skip", "1")
+        collect(self.f, NOW + 7 * 3600)
+        with self.f() as session:
+            rows = list(session.scalars(select(Delivery).order_by(Delivery.id)))
+            self.assertEqual(
+                [(r.channel, r.state) for r in rows],
+                [("telegram_pending", "cancelled"), ("telegram_skipped", "queued")],
+            )
+
+    async def test_recovery_replaces_stale_posts(self):
+        self.add()
+        collect(self.f, NOW)
+        collect(self.f, NOW + 3600)
+        self.now.return_value = NOW + 4 * 3600
+        sender = AsyncMock(return_value=None)
+        worker = Worker(self.f, {"telegram": sender})
+        await worker.tick()
+        await asyncio.gather(*worker.jobs)
+        sender.assert_awaited_once()
+        self.assertEqual(sender.await_args.args[0], "telegram_pending")
+        self.assertIn("/done 1", sender.await_args.args[1]["text"])

@@ -182,3 +182,23 @@ class PrivateFlow(unittest.IsolatedAsyncioTestCase):
         await self.tap("Group defaults")
         self.assertIn("30 minutes before", self.screen)
         self.assertIn("Every 3 days", self.screen)
+
+    async def test_status_preview_and_stale_turn(self):
+        await self.draft()
+        await self.tap("Save")
+        await self.tap("Menu")
+        await self.tap("Edit Task")
+        await self.tap("Kitchen")
+        await self.tap("Status")
+        await self.tap("Done")
+        self.assertIn("Telegram group preview", self.screen)
+        self.assertIn("Bob", self.screen)
+        with self.db() as session:
+            self.assertIsNone(session.scalar(select(Delivery)))
+        execute(self.db, "telegram", -123, None, 1, "Alice", True, "skip", "1")
+        await self.tap("Save")
+        self.assertIn("turn changed", self.screen)
+        with self.db() as session:
+            self.assertEqual(
+                session.scalars(select(Delivery)).one().channel, "telegram_skipped"
+            )

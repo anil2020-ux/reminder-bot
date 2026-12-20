@@ -5,6 +5,7 @@ import time
 from sqlalchemy import select
 
 from .db import DM, Delivery, Task
+from .encouragement import HOUR, destination, enqueue, message
 from .tasks import advance, local
 from .telegram_ui import card
 
@@ -59,11 +60,20 @@ def collect(factory, now):
         tasks = s.scalars(
             select(Task).where(
                 Task.status == "pending",
-                Task.processed.is_(False),
+                (Task.processed.is_(False) | (Task.due <= now - HOUR)),
                 Task.due <= now + 366 * 86400,
             )
         )
         for task in tasks:
+            chat = destination(task)
+            hour = (now - task.due) // HOUR
+            if chat and hour >= 1:
+                enqueue(s, task, "pending", now, hour)
+            if task.processed:
+                if not chat and task.recurrence != "none":
+                    task.processed = False
+                    advance(task, now)
+                continue
             offsets = task.offsets if task.offsets is not None else task.group.offsets
             offset = min((x for x in offsets if task.due - x <= now), default=None)
             if offset is not None:
@@ -77,6 +87,9 @@ def collect(factory, now):
                     )
                 )
                 for channel, recipient in targets(s, task):
+                    if channel == "telegram" and hour >= 1:
+                        # On recovery the latest hourly check-in replaces the stale group post.
+                        continue
                     if channel not in sent:
                         s.add(
                             Delivery(
@@ -88,10 +101,10 @@ def collect(factory, now):
                                 retry_at=now,
                             )
                         )
-            if now >= task.due and task.recurrence != "none":
+            if now >= task.due and task.recurrence != "none" and not chat:
                 advance(task, now)
             elif now >= task.due:
-                # Keep overdue one-offs actionable but stop generating new deliveries.
+                # Ordinary reminders are complete. Keep the current turn open for follow-ups.
                 task.processed = True
 
 
@@ -130,6 +143,32 @@ class Worker:
                 row = s.get(Delivery, key)
                 if row.state != "queued":
                     return
+                if row.channel == "telegram" and int(time.time()) >= row.due + HOUR:
+                    # A queued pre-restart reminder is superseded by the hourly check-in.
+                    row.state = "cancelled"
+                    return
+                if row.channel in {
+                    "telegram_pending",
+                    "telegram_done",
+                    "telegram_skipped",
+                }:
+                    task = s.get(Task, row.task_id)
+                    if not task or destination(task) != row.payload["recipient"]:
+                        row.state = "cancelled"
+                        return
+                    if row.channel == "telegram_pending":
+                        now = int(time.time())
+                        if (
+                            task.status != "pending"
+                            or task.due != row.due
+                            or (now - task.due) // HOUR != -row.offset // HOUR
+                        ):
+                            row.state = "cancelled"
+                            return
+                        row.payload = {
+                            **row.payload,
+                            "text": message(task, "pending", -row.offset // HOUR),
+                        }
                 row.attempts += 1
                 channel, data, attempt = row.channel, row.payload, row.attempts
             recipient = data["recipient"]

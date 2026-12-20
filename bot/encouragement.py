@@ -1,0 +1,79 @@
+"""Telegram group messages for an individual task occurrence."""
+
+from html import escape
+
+from sqlalchemy import select
+
+from .db import Delivery
+
+HOUR = 3600
+NUDGES = (
+    "A little progress counts. You’ve got this! 💪",
+    "One small step is a great start. Thanks for helping out! 🌱",
+    "Need a hand? It’s okay to ask the group. 🤝",
+    "Every bit helps. Thanks for making time for the team! 🙌",
+)
+THANKS = (
+    "Thanks for taking care of it. You made everyone’s day a little easier! 🙌",
+    "Nice work! We appreciate you doing your part. 🌟",
+    "Thanks for pitching in. That’s one less thing for the group to worry about! 🎉",
+)
+SKIPS = (
+    "Plans change. Thanks for letting the group know. You’ve got the next one! 🌱",
+    "No worries. Everyone needs a little flexibility sometimes. 🤝",
+    "It’s okay to take a pause. Thanks for keeping us in the loop! 💛",
+)
+
+
+def destination(task):
+    cfg = task.group.settings
+    if "telegram" in cfg.enabled and (
+        task.channels is None or "telegram" in task.channels
+    ):
+        return cfg.telegram
+    return None
+
+
+def message(task, status, hour=0):
+    person = task.owner
+    name = escape(person.name)
+    if person.telegram:
+        name = f'<a href="tg://user?id={person.telegram}">{name}</a>'
+    if status == "pending":
+        heading = "⏳ Still pending"
+        footer = f"<code>/done {task.id}</code>  ·  <code>/skip {task.id}</code>"
+        note = NUDGES[(hour - 1) % len(NUDGES)]
+    else:
+        heading = "✅ Done" if status == "done" else "⏭ Skipped"
+        footer = f"<i>Task #{task.id}</i>"
+        choices = THANKS if status == "done" else SKIPS
+        note = choices[(task.id + task.due // 86400 + task.due // 60) % len(choices)]
+    return f"<b>{heading} · {escape(task.title)}</b>\n\n{name}, {note[0].lower() + note[1:]}\n\n{footer}"
+
+
+def enqueue(session, task, status, now, hour=0):
+    chat = destination(task)
+    if not chat:
+        return
+    channel = "telegram_" + status
+    # Separate delivery keys for each hourly slot and each terminal status.
+    exists = session.scalar(
+        select(Delivery.id).where(
+            Delivery.task_id == task.id,
+            Delivery.due == task.due,
+            Delivery.channel == channel,
+            Delivery.offset == -hour * HOUR,
+        )
+    )
+    if exists is not None:
+        return
+    session.add(
+        Delivery(
+            task_id=task.id,
+            due=task.due,
+            channel=channel,
+            offset=-hour * HOUR,
+            retry_at=now,
+            payload={"recipient": chat, "text": message(task, status, hour)},
+        )
+    )
