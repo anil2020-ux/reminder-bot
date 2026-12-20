@@ -47,8 +47,28 @@ SMTP alone can deliver existing tasks. Restart after changing credentials.
 - **Email** — Set SMTP_HOST, SMTP_FROM, SMTP_PORT (587 for STARTTLS or 465
   with SMTP_SSL=true), SMTP_USER and SMTP_PASSWORD as required by your
   provider. Use an authorized sender. **Every address is visible to every
-  recipient** in To. Obtain consent before adding addresses. Each reminder
-  uses one multipart plain text and HTML message.
+  recipient** in To. Obtain consent before adding addresses. Each notification
+  includes a responsive HTML layout and a plain-text version.
+
+### Turn on email from Telegram
+
+After configuring SMTP and restarting the bot, open the private menu and
+select your group. In **Members → Add or update member**, enter the member’s
+actual ID and address, for example `id=2 email=sam@example.com`. Repeat for
+each consenting recipient. In **Settings → Enabled channels**, enter
+`telegram,email` or `telegram,email,discord` for a linked Discord group.
+Check any task with custom channels as well. It must include email or use
+the group defaults.
+
+The group mailing list receives assignments, scheduled reminders, hourly
+overdue notices, requests for verification, hourly review reminders,
+requests for changes, completion thanks and skipped turns. Linked Discord
+channels receive the same updates when enabled. For repeating tasks, the
+completion or skip notice includes the next person and due date. The new
+assignment can arrive as a separate message. Email replies do not change
+tasks. Use the Telegram buttons to report and verify work.
+
+[Desktop email preview](docs/email-preview.png) · [Mobile email preview](docs/email-mobile.png)
 
 ## Bottom shortcut on mobile and desktop
 
@@ -187,14 +207,14 @@ time, with short months clamped to their last day. Custom intervals use
 elapsed time. Enter a future local date through 2100. Nonexistent local input
 times are rejected and ambiguous times use the first occurrence.
 
-## Telegram group encouragement
+## Group encouragement and verification
 
 For tasks with Telegram enabled, the current turn stays pending after the due
 time. The group gets a friendly mention one hour after the deadline and every
 hour after that, including overnight, until the turn is reported or skipped. This also applies
 to existing overdue tasks when you upgrade. The configured reminder offsets
-still control ordinary reminders. Follow-ups and appreciation go to the group
-only, without extra private messages, Discord posts or email.
+still control ordinary reminders. Follow-ups and appreciation go to enabled group
+destinations without additional private messages.
 
 ### Report and verify
 
@@ -223,7 +243,7 @@ reviews survive restarts.
 APScheduler checks SQLite or PostgreSQL every five seconds. Edits affect the
 next scan. A restart picks up pending tasks and queued retries. For a pending
 occurrence with several elapsed offsets only the latest is queued. If multiple hourly
-check-ins were missed, only the latest is posted to the Telegram group.
+check-ins were missed, only the latest is sent to enabled group destinations.
 Repeats without Telegram delivery still advance automatically when due.
 One-offs remain actionable. Already queued messages have a snapshot of the reminder.
 

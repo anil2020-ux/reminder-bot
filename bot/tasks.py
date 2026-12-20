@@ -64,7 +64,7 @@ def member(session, group, value):
     return person
 
 
-def advance(task, now, *, rotate_once=False):
+def next_occurrence(task, now, *, rotate_once=False):
     rule = task.recurrence
     if rule == "none":
         return
@@ -81,12 +81,19 @@ def advance(task, now, *, rotate_once=False):
             due = int(resolve_imaginary(current + delta).timestamp())
             if due > now:
                 break
-        task.due = due
+
     else:
         period = duration(rule)
         steps = max(1, (now - task.due) // period + 1)
-        task.due += steps * period
-    task.turn = (task.turn + (1 if rotate_once else steps)) % len(task.rotation)
+        due = task.due + steps * period
+    return due, (task.turn + (1 if rotate_once else steps)) % len(task.rotation)
+
+
+def advance(task, now, *, rotate_once=False):
+    upcoming = next_occurrence(task, now, rotate_once=rotate_once)
+    if not upcoming:
+        return
+    task.due, task.turn = upcoming
     task.status = "pending"
 
 

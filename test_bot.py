@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from bot import discord, email, telegram
 from bot.commands import execute
-from bot.db import Delivery, Review, Task, database
+from bot.db import DM, Delivery, Review, Task, database
 from bot.scheduler import ClosedDM, Worker, collect
 
 NOW = int(datetime(2030, 1, 31, 9, tzinfo=UTC).timestamp())
@@ -292,6 +292,112 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sender.await_args.args[0], "telegram_pending")
         self.assertIn("Report done", sender.await_args.args[1]["text"])
         self.assertIn("turn", sender.await_args.args[1])
+
+    async def test_notification_lifecycle(self):
+        code = self.cmd("settings", "code").split()[-1]
+        execute(self.f, "discord", 99, 88, 10, "A", True, "settings", "link " + code)
+        self.cmd("settings", "enabled=email,telegram,discord")
+        with self.f.begin() as s:
+            s.add(DM(id=1))
+        self.add('offsets=0 recurrence=daily description="<clean> & dry"')
+        sender = AsyncMock(return_value=None)
+        worker = Worker(self.f, dict.fromkeys(["email", "discord", "telegram"], sender))
+
+        async def check(*events):
+            sender.reset_mock()
+            for _ in range(2):
+                await worker.tick()
+                await asyncio.gather(*worker.jobs)
+            calls = [call.args for call in sender.await_args_list]
+            emails = [data for channel, data in calls if channel.startswith("email")]
+            self.assertCountEqual([d["event"] for d in emails], events)
+            self.assertCountEqual(
+                [
+                    d.get("event", "reminder")
+                    for c, d in calls
+                    if c.startswith("discord") and c != "discord_dm"
+                ],
+                events,
+            )
+            for data in emails:
+                with patch.dict(os.environ, SMTP_FROM="bot@example.com"):
+                    msg = email.message(data)
+                html = msg.get_body("html").get_content()
+                self.assertIn("&lt;clean&gt; &amp; dry", html)
+                self.assertNotIn("tg://", html)
+                self.assertIn("<clean> & dry", msg.get_body("plain").get_content())
+                self.assertEqual(msg["To"], "a@example.com, b@example.com")
+                if data["event"] == "done":
+                    self.assertIn("[Task completed]", msg["Subject"])
+                    self.assertEqual(dict(data["fields"])["Assigned to"], "Alice")
+                    self.assertEqual(dict(data["fields"])["Next turn"], "B")
+                    self.assertIn("Feb 1", dict(data["fields"])["Next due"])
+            self.assertTrue(any(c.startswith("telegram") for c, d in calls))
+
+        await check("assignment")
+        self.now.return_value = NOW
+        await check("reminder")
+        self.now.return_value += 3600
+        await check("pending")
+        self.cmd("done", "1")
+        await check("submitted")
+        self.now.return_value += 3600
+        await check("review")
+        self.cmd("reject", self.review_id(), 9)
+        await check("returned")
+        self.cmd("done", "1")
+        await check("submitted")
+        self.cmd("approve", self.review_id(), 9)
+        await check("done", "assignment")
+        self.cmd("skip", "1", 9)
+        await check("skipped", "assignment")
+
+    async def test_partial_email_retry_and_disabled_channel(self):
+        self.cmd("settings", "enabled=email,telegram")
+        self.add("offsets=1h,0")
+        mail = AsyncMock(side_effect=[{"b@example.com": (450, b"busy")}, None])
+        chat = AsyncMock(return_value=None)
+        worker = Worker(self.f, {"telegram": chat, "email": mail})
+        for timestamp in [NOW - 3600, NOW - 3594]:
+            self.now.return_value = timestamp
+            await worker.tick()
+            await asyncio.gather(*worker.jobs)
+        self.assertEqual(chat.await_count, 1)
+        self.assertEqual(mail.await_count, 2)
+        self.assertEqual(mail.await_args.args[1]["envelope"], ["b@example.com"])
+        self.cmd("skip", "1")
+        self.cmd("settings", "enabled=telegram")
+        await worker.tick()
+        await asyncio.gather(*worker.jobs)
+        self.assertEqual(mail.await_count, 2)
+        self.assertEqual(chat.await_args.args[0], "telegram_skipped")
+
+    async def test_assignment_rechecks_mailing_list(self):
+        self.cmd("settings", "enabled=email,telegram")
+        self.add("offsets=0")
+        self.cmd("settings", "member id=2 email=-")
+        self.cmd("settings", "member id=3 email=c@example.com")
+        mail = AsyncMock(return_value=None)
+        worker = Worker(self.f, {"email": mail})
+        await worker.tick()
+        await asyncio.gather(*worker.jobs)
+        mail.assert_awaited_once()
+        self.assertEqual(mail.await_args.args[1]["recipient"], ["a@example.com"])
+        self.assertEqual(mail.await_args.args[1]["envelope"], ["a@example.com"])
+
+    async def test_overdue_email_recovery(self):
+        self.cmd("settings", "enabled=email,telegram")
+        self.add("offsets=30m,0")
+        collect(self.f, NOW - 1800)
+        self.now.return_value = NOW + 5 * 3600
+        mail = AsyncMock(return_value=None)
+        worker = Worker(
+            self.f, {"telegram": AsyncMock(return_value=None), "email": mail}
+        )
+        await worker.tick()
+        await asyncio.gather(*worker.jobs)
+        mail.assert_awaited_once()
+        self.assertEqual(mail.await_args.args[0], "email_pending")
 
     async def test_approval_reminders_and_rejection(self):
         self.add("recurrence=daily")

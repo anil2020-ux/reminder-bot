@@ -2,9 +2,11 @@ import os
 import smtplib
 import ssl
 from email.message import EmailMessage
-from html import escape
 
 from email_validator import EmailNotValidError, validate_email
+
+from .email_layout import render
+from .notifications import LABELS
 
 
 def address(value):
@@ -20,11 +22,13 @@ def message(data):
     msg = EmailMessage()
     msg["From"] = address(os.environ["SMTP_FROM"])
     msg["To"] = ", ".join(data["recipient"])
-    msg["Subject"] = f"[Reminder] {data['title']} - {data['date']}"
-    msg.set_content(data["text"])
-    msg.add_alternative(
-        "<p>" + escape(data["text"]).replace("\n", "<br>") + "</p>", subtype="html"
+    label = LABELS[data.get("event", "reminder")]
+    msg["Subject"] = f"[{label}] {data['title']} - {data['date']}"
+    msg.set_content(
+        data["text"]
+        + "\n\nReplies do not update the task. All recipients are visible in the To field."
     )
+    msg.add_alternative(render(data), subtype="html")
     return msg
 
 

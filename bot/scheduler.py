@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from .db import DM, Delivery, Task
 from .encouragement import HOUR, destination, enqueue, message, request_review, turn_key
+from .notifications import format_payload, recipients, snapshot, still_valid
 from .tasks import advance, local
 from .telegram_ui import card
 
@@ -14,25 +15,20 @@ log = logging.getLogger(__name__)
 
 def targets(s, t):
     cfg = t.group.settings
-    enabled = set(cfg.enabled)
-    if t.channels is not None:
-        enabled.intersection_update(t.channels)
     p = t.owner
-    if "discord" in enabled and cfg.discord:
-        yield "discord", cfg.discord
-        if p.discord:
+    for provider, recipient in recipients(t):
+        yield provider, recipient
+        if provider == "discord" and p.discord:
             yield "discord_dm", p.discord
-    if "telegram" in enabled and cfg.telegram:
+    if destination(t):
         yield "telegram", cfg.telegram
         if p.telegram and s.get(DM, p.telegram):
             yield "telegram_dm", p.telegram
-    if "email" in enabled:
-        emails = sorted({m.email for m in t.group.members if m.email})
-        if emails:
-            yield "email", emails
 
 
-def payload(t, channel, recipient):
+def payload(t, channel, recipient, now):
+    if channel in ("email", "discord"):
+        return format_payload(snapshot(t, "reminder", now), channel, recipient)
     p = t.owner
     due = local(t)
     who = p.name
@@ -70,8 +66,24 @@ def collect(factory, now):
         for task in tasks:
             chat = destination(task)
             hour = (now - task.due) // HOUR
-            if chat and hour >= 1:
-                enqueue(s, task, "pending", now, hour)
+            follow_up = bool(chat) or task.recurrence == "none"
+            if follow_up and hour >= 1:
+                # A return notice already asks the assignee to act in this slot.
+                returned = s.scalar(
+                    select(Delivery.payload)
+                    .where(
+                        Delivery.task_id == task.id,
+                        Delivery.due == task.due,
+                        Delivery.channel == "telegram_returned",
+                    )
+                    .order_by(Delivery.id.desc())
+                    .limit(1)
+                )
+                if (
+                    not returned
+                    or returned.get("returned_at", 0) < task.due + hour * HOUR
+                ):
+                    enqueue(s, task, "pending", now, hour)
             if task.processed:
                 if not chat and task.recurrence != "none":
                     task.processed = False
@@ -90,7 +102,11 @@ def collect(factory, now):
                     )
                 )
                 for channel, recipient in targets(s, task):
-                    if channel == "telegram" and hour >= 1:
+                    if (
+                        channel in ("email", "discord", "telegram")
+                        and follow_up
+                        and hour >= 1
+                    ):
                         # On recovery the latest hourly check-in replaces the stale group post.
                         continue
                     if channel not in sent:
@@ -100,7 +116,7 @@ def collect(factory, now):
                                 due=task.due,
                                 offset=offset,
                                 channel=channel,
-                                payload=payload(task, channel, recipient),
+                                payload=payload(task, channel, recipient, now),
                                 retry_at=now,
                             )
                         )
@@ -145,6 +161,19 @@ class Worker:
             with self.factory.begin() as s:
                 row = s.get(Delivery, key)
                 if row.state != "queued":
+                    return
+                if "_assignment_" in row.channel:
+                    task = s.get(Task, row.task_id)
+                    if not task or row.due - max(
+                        task.offsets or task.group.offsets
+                    ) <= int(time.time()):
+                        # A scheduled reminder now covers the assignment after downtime.
+                        row.state = "cancelled"
+                        return
+                if row.payload.get("event") and not still_valid(
+                    s.get(Task, row.task_id), row, int(time.time())
+                ):
+                    row.state = "cancelled"
                     return
                 if row.channel == "telegram" and int(time.time()) >= row.due + HOUR:
                     # A queued pre-restart reminder is superseded by the hourly check-in.

@@ -1,10 +1,11 @@
-"""Telegram group messages for an individual task occurrence."""
+"""Queue status changes for each enabled delivery channel."""
 
 from html import escape
 
 from sqlalchemy import select
 
 from .db import DM, Delivery
+from .notifications import broadcast, enabled
 from .telegram_ui import card
 
 HOUR = 3600
@@ -28,35 +29,45 @@ SKIPS = (
 
 def destination(task):
     cfg = task.group.settings
-    if "telegram" in cfg.enabled and (
-        task.channels is None or "telegram" in task.channels
-    ):
-        return cfg.telegram
-    return None
+    return cfg.telegram if "telegram" in enabled(task) else None
+
+
+def encouragement(task, status, hour):
+    if status == "returned":
+        return "Your admin asked for another pass. You’ve got this! 💪"
+    if status == "pending":
+        return NUDGES[(hour - 1) % len(NUDGES)]
+    choices = THANKS if status == "done" else SKIPS
+    return choices[(task.id + task.due // 86400 + task.due // 60) % len(choices)]
 
 
 def message(task, status, hour=0):
+    note = encouragement(task, status, hour)
     person = task.owner
     name = escape(person.name)
     if person.telegram:
         name = f'<a href="tg://user?id={person.telegram}">{name}</a>'
     if status == "returned":
         heading = "↩️ Please take another look"
-        note = "Your admin asked for another pass. You’ve got this! 💪"
         footer = "Tap Report done when you’re ready."
     elif status == "pending":
         heading = "⏳ Still pending"
         footer = "Tap Report done or Skip turn below."
-        note = NUDGES[(hour - 1) % len(NUDGES)]
     else:
         heading = "✅ Done" if status == "done" else "⏭ Skipped"
         footer = f"<i>Task #{task.id}</i>"
-        choices = THANKS if status == "done" else SKIPS
-        note = choices[(task.id + task.due // 86400 + task.due // 60) % len(choices)]
     return f"<b>{heading} · {escape(task.title)}</b>\n\n{name}, {note[0].lower() + note[1:]}\n\n{footer}"
 
 
 def enqueue(session, task, status, now, hour=0):
+    broadcast(
+        session,
+        task,
+        status,
+        now,
+        offset=-hour * HOUR,
+        note=encouragement(task, status, hour),
+    )
     chat = destination(task)
     if not chat:
         return
@@ -73,6 +84,8 @@ def enqueue(session, task, status, now, hour=0):
     if exists is not None:
         return
     payload = {"recipient": chat, "text": message(task, status, hour)}
+    if status == "returned":
+        payload["returned_at"] = now
     if status in ("pending", "returned"):
         payload["turn"] = turn_key(task)
     session.add(
@@ -89,10 +102,19 @@ def enqueue(session, task, status, now, hour=0):
 
 def request_review(session, task, now):
     review = task.review
+    hour = max(0, (now - review.reported_at) // HOUR)
+    broadcast(
+        session,
+        task,
+        "review" if hour else "submitted",
+        now,
+        suffix=f"review_{review.id}",
+        offset=-hour * HOUR,
+        review=review.id,
+    )
     chat = destination(task)
     if not chat:
         return
-    hour = (now - review.reported_at) // HOUR
     channel = f"telegram_review_{review.id}"
     if (
         session.scalar(
@@ -138,12 +160,17 @@ def turn_key(task):
 
 def assignment(session, task, now):
     """Notify opted-in assignees unless a normal reminder is already due."""
-    if task.status != "pending" or not destination(task):
+    if task.status != "pending":
         return
     person = task.owner
-    if not person.telegram or not session.get(DM, person.telegram):
-        return
     if task.due - max(task.offsets or task.group.offsets) <= now:
+        return
+    broadcast(session, task, "assignment", now, suffix=f"assignment_{person.id}")
+    if (
+        not destination(task)
+        or not person.telegram
+        or not session.get(DM, person.telegram)
+    ):
         return
     channel = f"telegram_assignment_{person.id}"
     if session.scalar(
