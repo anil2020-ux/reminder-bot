@@ -39,7 +39,11 @@ def message(task, status, hour=0):
     name = escape(person.name)
     if person.telegram:
         name = f'<a href="tg://user?id={person.telegram}">{name}</a>'
-    if status == "pending":
+    if status == "returned":
+        heading = "↩️ Please take another look"
+        note = "Your admin asked for another pass. You’ve got this! 💪"
+        footer = f"Report again with <code>/done {task.id}</code> when ready."
+    elif status == "pending":
         heading = "⏳ Still pending"
         footer = f"<code>/done {task.id}</code>  ·  <code>/skip {task.id}</code>"
         note = NUDGES[(hour - 1) % len(NUDGES)]
@@ -77,3 +81,48 @@ def enqueue(session, task, status, now, hour=0):
             payload={"recipient": chat, "text": message(task, status, hour)},
         )
     )
+
+
+def request_review(session, task, now):
+    review = task.review
+    chat = destination(task)
+    if not chat:
+        return
+    hour = (now - review.reported_at) // HOUR
+    channel = f"telegram_review_{review.id}"
+    if (
+        session.scalar(
+            select(Delivery.id).where(
+                Delivery.task_id == task.id,
+                Delivery.channel == channel,
+                Delivery.offset == -hour * HOUR,
+            )
+        )
+        is not None
+    ):
+        return
+    heading = "🔎 Ready for review" if not hour else "⏳ Waiting for review"
+    text = (
+        f"<b>{heading} · {escape(task.title)}</b>\n\n"
+        f"{escape(task.owner.name)} reported this task done.\n"
+        f"Admins, please check the work and choose below.\n\n<i>Task #{task.id}</i>"
+    )
+    session.add(
+        Delivery(
+            task_id=task.id,
+            due=task.due,
+            channel=channel,
+            offset=-hour * HOUR,
+            retry_at=now,
+            payload={"recipient": chat, "text": text, "review": review.id},
+        )
+    )
+
+
+def cancel_queued(session, task_id, due):
+    for row in session.scalars(
+        select(Delivery).where(
+            Delivery.task_id == task_id, Delivery.due == due, Delivery.state == "queued"
+        )
+    ):
+        row.state = "cancelled"

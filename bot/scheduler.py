@@ -5,7 +5,7 @@ import time
 from sqlalchemy import select
 
 from .db import DM, Delivery, Task
-from .encouragement import HOUR, destination, enqueue, message
+from .encouragement import HOUR, destination, enqueue, message, request_review
 from .tasks import advance, local
 from .telegram_ui import card
 
@@ -57,6 +57,8 @@ def payload(t, channel, recipient):
 
 def collect(factory, now):
     with factory.begin() as s:
+        for waiting in s.scalars(select(Task).where(Task.status == "review")):
+            request_review(s, waiting, now)
         tasks = s.scalars(
             select(Task).where(
                 Task.status == "pending",
@@ -147,9 +149,22 @@ class Worker:
                     # A queued pre-restart reminder is superseded by the hourly check-in.
                     row.state = "cancelled"
                     return
+                if row.channel.startswith("telegram_review_"):
+                    task = s.get(Task, row.task_id)
+                    if (
+                        not task
+                        or not task.review
+                        or task.review.id != row.payload["review"]
+                        or destination(task) != row.payload["recipient"]
+                        or (int(time.time()) - task.review.reported_at) // HOUR
+                        != -row.offset // HOUR
+                    ):
+                        row.state = "cancelled"
+                        return
                 if row.channel in {
                     "telegram_pending",
                     "telegram_done",
+                    "telegram_returned",
                     "telegram_skipped",
                 }:
                     task = s.get(Task, row.task_id)

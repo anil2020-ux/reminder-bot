@@ -49,6 +49,11 @@ def arguments(fields):
     return shlex.join([f"{k}={v}" for k, v in fields.items()])
 
 
+async def is_sole_admin(bot, chat, uid):
+    admins = await bot.get_chat_administrators(chat)
+    return {a.user.id for a in admins if not a.user.is_bot} == {uid}
+
+
 class Menu:
     def __init__(self, factory, update, context):
         self.factory = factory
@@ -136,7 +141,7 @@ class Menu:
             return False
         return None
 
-    def command(self, action, raw=""):
+    def command(self, action, raw="", *, sole_admin=False):
         return execute(
             self.factory,
             "telegram",
@@ -148,6 +153,7 @@ class Menu:
             action,
             raw,
             ui=ui,
+            sole_admin=sole_admin,
         )
 
     async def dispatch(self, action, value=None):
@@ -183,6 +189,15 @@ class Menu:
             self.tz = zone(group.timezone)
             self.defaults = group.offsets
             if action == "home":
+                reviews = len(
+                    list(
+                        s.scalars(
+                            select(Task.id).where(
+                                Task.group_id == group.id, Task.status == "review"
+                            )
+                        )
+                    )
+                )
                 pending = list(
                     s.scalars(
                         select(Task)
@@ -200,7 +215,9 @@ class Menu:
         if action == "home":
             st.update(fields={}, task=None, selected=[], timezone=None)
             choices = [("📋 View Tasks", "list"), ("🙋 My Tasks", "mine")]
+            choices.append(("✅ Report done", "report"))
             if self.admin:
+                choices.append((f"🔎 Reviews ({reviews})", "reviews"))
                 choices.extend(
                     [
                         ("＋ Create Task", "create"),
@@ -220,6 +237,74 @@ class Menu:
             )
         if isinstance(action, tuple) and action[0] == "browse":
             _, action, value = action
+        if action == "report" or (action == "reviews" and self.admin):
+            reviewing = action == "reviews"
+            with self.factory() as session:
+                tasks = session.scalars(
+                    select(Task)
+                    .where(
+                        Task.group_id == self.group_id,
+                        Task.status == ("review" if reviewing else "pending"),
+                    )
+                    .order_by(Task.due)
+                )
+                choices = [
+                    (
+                        f"#{t.id} {t.title}",
+                        ("inspect", t.id, t.due, t.review.id if reviewing else None),
+                    )
+                    for t in tasks
+                    if reviewing
+                    or (t.owner.telegram == self.user.id and destination(t))
+                ]
+            title = "🔎 Admin reviews" if reviewing else "✅ Report done"
+            hint = "Select a task." if choices else "Nothing waiting here."
+            return await self.page(f"<b>{title}</b>\n{hint}", choices, 0)
+        if isinstance(action, tuple) and action[0] == "inspect":
+            _, tid, due, rid = action
+            with self.factory() as session:
+                t = session.get(Task, tid)
+                if not t or t.group_id != self.group_id or t.due != due:
+                    return await self.show("This turn changed. Please reopen the menu.")
+                if rid and self.admin and t.review and t.review.id == rid:
+                    buttons = [
+                        ("✅ Approve", ("decision", "approve", rid)),
+                        ("↩️ Send back", ("decision", "reject", rid)),
+                    ]
+                    hint = "Check the work before approving."
+                elif (
+                    not rid
+                    and t.status == "pending"
+                    and t.owner.telegram == self.user.id
+                    and destination(t)
+                ):
+                    buttons = [("Send for verification", ("submit", tid, due))]
+                    hint = "Finished? An admin will verify this turn."
+                else:
+                    return await self.show("This review is unavailable.")
+                text = ui.card(t, detail=True)
+            return await self.show(text + "\n\n" + hint, buttons)
+        if isinstance(action, tuple) and action[0] == "submit":
+            _, tid, due = action
+            with self.factory() as session:
+                t = session.get(Task, tid)
+                if (
+                    not t
+                    or t.due != due
+                    or t.group_id != self.group_id
+                    or not destination(t)
+                ):
+                    return await self.show("This turn changed. Please reopen the menu.")
+            return await self.show(self.command("done", str(tid)))
+        if (
+            isinstance(action, tuple)
+            and action[0] == "page"
+            and not self.admin
+            and all(
+                item[1][0] == "inspect" and item[1][-1] is None for item in action[2]
+            )
+        ):
+            return await self.page(*action[1:])
         if not self.admin and action not in ("mine", "list"):
             return await self.show("Group admin required.")
         if action in ("mine", "list", "members"):
@@ -317,6 +402,17 @@ class Menu:
             )
         if isinstance(action, tuple):
             op, *args = action
+            if op == "decision":
+                decision, rid = args
+                try:
+                    sole = await is_sole_admin(self.bot, st["chat"], self.user.id)
+                except TelegramError:
+                    return await self.show(
+                        "Could not check group admins. Please retry."
+                    )
+                return await self.show(
+                    self.command(decision, str(rid), sole_admin=sole)
+                )
             if op == "page":
                 return await self.page(*args)
             if op == "task":
@@ -326,10 +422,11 @@ class Menu:
                     if not task or task.group_id != self.group_id:
                         return await self.show("Task no longer available.")
                     text = ui.card(task, detail=True)
+                    st["verified_workflow"] = bool(destination(task))
                     st["original_turn"] = (task.due, task.owner.id, task.status)
                     st["announcements"] = {
                         status: message(task, status)
-                        for status in ("done", "skipped")
+                        for status in ("skipped",)
                         if destination(task) and status != task.status
                     }
                 if mode == "delete":
@@ -468,6 +565,11 @@ class Menu:
             "channels": [("Group defaults", "default")],
             "status": [(v.title(), v) for v in ("pending", "done", "skipped")],
         }
+        if key == "status" and self.state.get("verified_workflow"):
+            prompts["status"] = (
+                "Only the assignee can report completion. Use Reviews to verify it. Skipping advances the turn."
+            )
+            presets["status"] = [("Pending", "pending"), ("Skipped", "skipped")]
         await self.show(
             prefix + prompts[key],
             [(name, ("input", key, val)) for name, val in presets.get(key, [])],

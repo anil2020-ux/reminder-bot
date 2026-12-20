@@ -4,9 +4,9 @@ import time
 
 from sqlalchemy import select
 
-from .db import Delivery, Group, Member, Settings, Task
+from .db import Delivery, Group, Member, Review, Settings, Task
 from .email import address
-from .encouragement import destination, enqueue
+from .encouragement import cancel_queued, destination, enqueue, request_review
 from .tasks import advance, channels, edit, label, local, member, number, offsets, zone
 
 
@@ -156,7 +156,18 @@ def summary(t):
 
 
 def execute(
-    factory, platform, chat, channel, uid, name, admin, action, raw="", *, ui=None
+    factory,
+    platform,
+    chat,
+    channel,
+    uid,
+    name,
+    admin,
+    action,
+    raw="",
+    *,
+    ui=None,
+    sole_admin=False,
 ):
     describe = ui.card if ui else summary
     try:
@@ -201,11 +212,22 @@ def execute(
                     )
                 task = Task(group=g, turn=0, status="pending", recurrence="none")
                 edit(s, task, fields, now)
+                if task.status == "done" and destination(task):
+                    raise ValueError(
+                        "Create a pending task first. The assignee must report it done."
+                    )
                 s.add(task)
             else:
                 if not args or (action != "edit" and len(args) != 1):
                     raise ValueError("Provide a task ID.")
-                task = s.get(Task, number(args[0]))
+                decision = action in ("approve", "reject")
+                if decision:
+                    review = s.get(Review, number(args[0]))
+                    if not review:
+                        raise ValueError("This review has already been resolved.")
+                    task = s.get(Task, review.task_id)
+                else:
+                    task = s.get(Task, number(args[0]))
                 if not task or task.group_id != g.id:
                     raise ValueError("Unknown task.")
                 if not admin and actor != task.owner:
@@ -219,7 +241,43 @@ def execute(
                         row.state = "cancelled"
                     s.delete(task)
                     return "🗑 <b>Task deleted</b>" if ui else "Deleted."
-                if action in ("done", "skip"):
+                if decision:
+                    if (
+                        platform != "telegram"
+                        or task.status != "review"
+                        or task.review.id != review.id
+                    ):
+                        raise ValueError("This review is no longer active.")
+                    if (
+                        actor == task.owner or uid == review.reporter
+                    ) and not sole_admin:
+                        raise ValueError("Another admin must verify your own task.")
+                    cancel_queued(s, task.id, task.due)
+                    task.review = None
+                    if action == "reject":
+                        task.status = "pending"
+                        task.processed = False
+                        enqueue(s, task, "returned", now, review.id)
+                        return "↩️ Sent back to the assignee. The same turn stays open."
+                    fields = {"status": "done"}
+                elif task.status == "review":
+                    raise ValueError(
+                        "Waiting for an admin to approve or return this task."
+                    )
+                elif action == "done" and destination(task):
+                    if task.status != "pending":
+                        raise ValueError("Already closed.")
+                    if actor != task.owner or not actor.telegram:
+                        raise ValueError(
+                            "Only the assigned person can report completion. Link their Telegram account first."
+                        )
+                    cancel_queued(s, task.id, task.due)
+                    task.status = "review"
+                    task.review = Review(reporter=actor.telegram, reported_at=now)
+                    s.flush()
+                    request_review(s, task, now)
+                    return "🔎 Report received. Waiting for admin verification."
+                elif action in ("done", "skip"):
                     if task.status != "pending":
                         raise ValueError("Already closed.")
                     fields = {"status": "done" if action == "done" else "skipped"}
@@ -227,18 +285,19 @@ def execute(
                     fields = parse(args[1:])
                 else:
                     raise ValueError("Unknown action.")
+                if (
+                    action == "edit"
+                    and fields.get("status") == "done"
+                    and destination(task)
+                ):
+                    raise ValueError(
+                        "The assignee must report completion with /done first."
+                    )
                 previous_due = task.due
                 previous_status = task.status
                 edit(s, task, fields, now)
                 if previous_due != task.due or task.status != previous_status:
-                    for row in s.scalars(
-                        select(Delivery).where(
-                            Delivery.task_id == task.id,
-                            Delivery.due == previous_due,
-                            Delivery.state == "queued",
-                        )
-                    ):
-                        row.state = "cancelled"
+                    cancel_queued(s, task.id, previous_due)
                 if task.status != previous_status and task.status in (
                     "done",
                     "skipped",

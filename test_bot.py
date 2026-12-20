@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from bot import discord, email, telegram
 from bot.commands import execute
-from bot.db import Delivery, Task, database
+from bot.db import Delivery, Review, Task, database
 from bot.scheduler import ClosedDM, Worker, collect
 
 NOW = int(datetime(2030, 1, 31, 9, tzinfo=UTC).timestamp())
@@ -24,8 +24,8 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.cmd("join")
         self.cmd("settings", "timezone=UTC")
         self.cmd("settings", "member id=1 email=a@example.com discord=10")
-        self.cmd("settings", "member name=B email=b@example.com")
-        self.cmd("settings", "member name=C")
+        self.cmd("settings", "member name=B telegram=2 email=b@example.com")
+        self.cmd("settings", "member name=C telegram=3")
 
     def cmd(self, action, raw="", user=1, admin=True):
         return execute(
@@ -38,13 +38,21 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("#1 Wash dishes", result)
 
+    def review_id(self):
+        with self.f() as session:
+            return str(session.scalars(select(Review)).one().id)
+
+    def finish(self, user):
+        self.assertIn("Report received", self.cmd("done", "1", user, False))
+        return self.cmd("approve", self.review_id(), 9)
+
     def test_rotation_and_authorization(self):
         self.add("recurrence=monthly")
         self.assertIn("admin", self.cmd("edit", "1 title=X", admin=False))
         self.assertIn("assignee", self.cmd("skip", "1", 5, False))
         self.assertIn("B (#2) | 2030-02-28", self.cmd("skip", "1", 1, False))
-        self.assertIn("C (#3) | 2030-03-31", self.cmd("done", "1"))
-        self.assertIn("Alice (#1)", self.cmd("done", "1"))
+        self.assertIn("C (#3) | 2030-03-31", self.finish(2))
+        self.assertIn("Alice (#1)", self.finish(3))
         self.assertIn("B (#2)", self.cmd("edit", "1 assigned=2"))
         self.assertEqual("No matching tasks.", self.cmd("list", "mine"))
         self.assertIn("Deleted", self.cmd("delete", "1"))
@@ -59,12 +67,15 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         with self.f() as s:
             rows = list(s.scalars(select(Delivery).order_by(Delivery.id)))
             self.assertEqual([r.offset for r in rows], [1800, 0])
-            self.assertIn("Assigned to <b>B</b>", rows[0].payload["text"])
+            self.assertIn(
+                'Assigned to <b><a href="tg://user?id=2">B</a></b>',
+                rows[0].payload["text"],
+            )
             task = s.get(Task, 1)
             self.assertEqual(task.owner.name, "B")
             self.assertEqual(task.due, NOW + 3600)
         self.now.return_value = NOW + 3600
-        self.cmd("done", "1")
+        self.finish(2)
         with self.f() as s:
             task = s.get(Task, 1)
             self.assertEqual(task.owner.name, "C")
@@ -196,7 +207,8 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_group_thanks_go_to_original_owner(self):
         self.add("recurrence=daily")
-        self.cmd("edit", "1 status=done")
+        self.assertIn("assignee", self.cmd("edit", "1 status=done"))
+        self.finish(1)
         sender = AsyncMock(return_value=None)
         worker = Worker(self.f, {"telegram": sender})
         for _ in range(2):
@@ -244,7 +256,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         await run(NOW + 86400 * 3 + 1)
         self.assertEqual(sender.await_count, 4)
         self.assertIn("Alice", sender.await_args.args[1]["text"])
-        self.cmd("done", "1", admin=False)
+        self.finish(1)
         await run(NOW + 86400 * 3 + 6)
         await run(NOW + 86400 * 3 + 3601)
         self.assertEqual(sender.await_count, 5)
@@ -279,3 +291,68 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         sender.assert_awaited_once()
         self.assertEqual(sender.await_args.args[0], "telegram_pending")
         self.assertIn("/done 1", sender.await_args.args[1]["text"])
+
+    async def test_approval_reminders_and_rejection(self):
+        self.add("recurrence=daily")
+        self.assertIn("Only the assigned", self.cmd("done", "1", 9))
+        self.assertIn("Report received", self.cmd("done", "1", 1, False))
+        ident = self.review_id()
+        self.assertIn("admin", self.cmd("approve", ident, 8, False))
+        self.assertIn("Another admin", self.cmd("approve", ident, 1))
+        self.assertIn("Waiting", self.cmd("done", "1"))
+        self.assertIn("Waiting", self.cmd("edit", "1 status=done"))
+        self.assertIn(
+            "Unknown",
+            execute(self.f, "telegram", -500, None, 9, "Admin", True, "approve", ident),
+        )
+        bot = NS(send_message=AsyncMock())
+
+        async def deliver(channel, data):
+            await telegram.send(bot, channel, data)
+
+        for elapsed in [0, 100, 3600, 3601, 7200]:
+            self.now.return_value = NOW - 3600 + elapsed
+            worker = Worker(self.f, {"telegram": deliver})
+            await worker.tick()
+            await asyncio.gather(*worker.jobs)
+        self.assertEqual(bot.send_message.await_count, 3)
+        for call in bot.send_message.await_args_list:
+            self.assertEqual(call.args[0], -100)
+            self.assertIn("Admins", call.args[1])
+            buttons = call.kwargs["reply_markup"].inline_keyboard[0]
+            self.assertEqual(buttons[0].callback_data, "verify:approve:" + ident)
+        self.assertIn("Sent back", self.cmd("reject", ident, 9))
+        self.assertIn("Alice (#1)", self.cmd("list"))
+        self.cmd("done", "1")
+        self.assertNotEqual(self.review_id(), ident)
+        self.assertIn("resolved", self.cmd("approve", ident, 9))
+        self.assertIn("B (#2)", self.cmd("approve", self.review_id(), 9))
+
+    async def test_single_human_admin(self):
+        self.add()
+        self.cmd("done", "1")
+        user = NS(id=1, full_name="Alice", is_bot=False)
+        bot = NS(
+            get_chat_member=AsyncMock(return_value=NS(status="creator")),
+            get_chat_administrators=AsyncMock(),
+        )
+        query = NS(
+            data="verify:approve:" + self.review_id(),
+            answer=AsyncMock(),
+            edit_message_reply_markup=AsyncMock(),
+        )
+        update = NS(
+            effective_user=user,
+            effective_chat=NS(type="group", id=-100),
+            callback_query=query,
+        )
+        admins = [NS(user=user), NS(user=NS(id=5, is_bot=True))]
+        bot.get_chat_administrators.return_value = admins + [
+            NS(user=NS(id=3, is_bot=False))
+        ]
+        await telegram.verify(self.f, update, NS(bot=bot))
+        self.assertIn("Another admin", query.answer.await_args.args[0])
+        bot.get_chat_administrators.return_value = admins
+        await telegram.verify(self.f, update, NS(bot=bot))
+        self.assertIn("Approved", query.answer.await_args.args[0])
+        self.assertIn("done", self.cmd("list"))

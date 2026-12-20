@@ -41,7 +41,15 @@ def card(task, *, detail=False, reminder=False):
     status = task.status
     if status == "pending" and task.due < time.time():
         status = "overdue"
-    icon = {"pending": "◻️", "overdue": "🔴", "done": "✅", "skipped": "⏭"}[status]
+    icon = {
+        "review": "🔎",
+        "pending": "◻️",
+        "overdue": "🔴",
+        "done": "✅",
+        "skipped": "⏭",
+    }[status]
+    if status == "review":
+        status = "awaiting verification"
     title = escape(task.title)
     heading = (
         f"🔔 <b>{title}</b>"
@@ -111,6 +119,7 @@ def pages(text):
 
 def result(action, task):
     heading = {
+        "approve": "✅ Completion verified",
         "add": "✅ Task created",
         "edit": "✅ Changes saved",
         "done": "✅ Turn completed",

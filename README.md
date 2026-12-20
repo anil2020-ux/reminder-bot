@@ -136,8 +136,8 @@ the welcome message, e.g. `/settings -1001234567890 members`. Group
 | /done | /task done | task ID |
 | /skip | /task skip | task ID |
 
-Admins create, edit and delete. Everyone can list. Only admins or the current
-assignee can complete or skip. Member filters match the current turn.
+Admins create, edit and delete. Everyone can list. Admins and assignees can skip pending turns.
+Telegram tasks require an assignee report and admin verification for completion. Member filters match the current turn.
 Use the slash command's separate task_id and fields options on Discord.
 Telegram examples (replace dates and IDs as needed):
 
@@ -152,7 +152,7 @@ Telegram examples (replace dates and IDs as needed):
 Title, assigned and due are required for creation. Quote values containing
 spaces. Use a single ID for fixed assignment or a comma-separated rotation
 in turn order. Editing assigned starts at the first listed person. Status
-accepts pending, done or skipped. Closing a repeat immediately advances it
+accepts pending or skipped. For tasks without Telegram delivery, done is also available. Closing a repeat immediately advances it
 to the next pending occurrence. Reopen a one-off with status=pending and
 a new future due date. A channels override selects from enabled group channels.
 Offsets are lead times (up to ten) with 0 for due time. Intervals use m, h,
@@ -167,16 +167,32 @@ times are rejected and ambiguous times use the first occurrence.
 
 For tasks with Telegram enabled, the current turn stays pending after the due
 time. The group gets a friendly mention one hour after the deadline and every
-hour after that, including overnight, until the turn is closed. This also applies
+hour after that, including overnight, until the turn is reported or skipped. This also applies
 to existing overdue tasks when you upgrade. The configured reminder offsets
 still control ordinary reminders. Follow-ups and appreciation go to the group
 only, without extra private messages, Discord posts or email.
 
-The assignee or an admin can send `/done 2` or `/skip 2` in the group for task
-#2. Admins can also use **Edit Task → Status** in the private menu, review
-the group message, and tap **Save**. Done thanks the person who handled
-the turn, and skipped sends encouragement. The next person takes the first
-future date on the original schedule. Missed dates never consume extra turns.
+### Report and verify
+
+1. Only the current assignee can report completion. Send `/done 2` in the
+   group for task #2, or privately choose **Report done → task → Send for
+   verification**. The assignee needs a linked Telegram account.
+2. The task stays with that person as **Awaiting verification**. Reminders
+   to the assignee stop. A group request asks admins to check the work
+   immediately and every hour from the report time.
+3. An admin taps **Approve** or **Send back** in the group, or opens
+   **Reviews** in the private menu. An admin who did the task must get
+   another admin’s approval unless Telegram confirms they are the only
+   human admin. Old review buttons cannot approve a newer submission.
+4. Approval thanks the assignee and closes the turn. Sending it back keeps
+   the same assignee and resumes pending reminders. Report again when ready.
+   To skip a pending task, the assignee or an admin can send `/skip 2`.
+   Skips send encouragement without a verification step.
+
+On approval or skip, the next person takes the first future date on the
+original schedule. Missed dates never consume extra turns. On startup,
+SQLAlchemy adds the task_reviews table to existing databases. Pending
+reviews survive restarts.
 
 ## Delivery and recovery
 

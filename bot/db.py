@@ -80,6 +80,7 @@ class Task(Base):
     status = Column(String, default="pending")
     processed = Column(Boolean, default=False, nullable=False)
     turn = Column(Integer, default=0)
+    review = relationship("Review", uselist=False, cascade="all, delete-orphan")
     rotation = relationship(
         "Turn", order_by="Turn.position", cascade="all, delete-orphan"
     )
@@ -87,6 +88,15 @@ class Task(Base):
     @property
     def owner(self):
         return self.rotation[self.turn].member
+
+
+class Review(Base):
+    __tablename__ = "task_reviews"
+    __table_args__ = {"sqlite_autoincrement": True}  # noqa: RUF012
+    id = Column(Integer, primary_key=True)
+    task_id = Column(ForeignKey("tasks.id"), unique=True, nullable=False)
+    reported_at = Column(BigInteger, nullable=False)
+    reporter = Column(BigInteger, nullable=False)
 
 
 class Turn(Base):

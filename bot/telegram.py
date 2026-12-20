@@ -220,13 +220,75 @@ def build(factory, token):
         CallbackQueryHandler(partial(group_menu.button, factory), pattern=r"^board:"),
         group=1,
     )
+    app.add_handler(
+        CallbackQueryHandler(
+            partial(verify, factory),
+            pattern=r"^verify:(approve|reject):[1-9][0-9]{0,17}$",
+        ),
+        group=1,
+    )
     return app
 
 
 async def send(bot, channel, data):
     try:
-        await bot.send_message(data["recipient"], data["text"], parse_mode="HTML")
+        markup = None
+        if "review" in data:
+            ident = data["review"]
+            markup = InlineKeyboardMarkup(
+                [
+                    [
+                        InlineKeyboardButton(
+                            "✅ Approve", callback_data=f"verify:approve:{ident}"
+                        ),
+                        InlineKeyboardButton(
+                            "↩️ Send back", callback_data=f"verify:reject:{ident}"
+                        ),
+                    ]
+                ]
+            )
+        await bot.send_message(
+            data["recipient"], data["text"], parse_mode="HTML", reply_markup=markup
+        )
     except Forbidden as exc:
         if channel == "telegram_dm":
             raise ClosedDM from exc
         raise
+
+
+async def verify(factory, update, context):
+    query = update.callback_query
+    user = update.effective_user
+    chat = update.effective_chat
+    if not chat or chat.type not in ("group", "supergroup"):
+        return await query.answer("Use the original group message.", show_alert=True)
+    _, action, ident = query.data.split(":")
+    try:
+        record = await context.bot.get_chat_member(chat.id, user.id)
+        if record.status not in ("creator", "administrator"):
+            return await query.answer(
+                "Only a group admin can verify this task.", show_alert=True
+            )
+        # Telegram includes bot administrators. They cannot review a turn.
+        sole = await private_menu.is_sole_admin(context.bot, chat.id, user.id)
+    except TelegramError:
+        return await query.answer(
+            "Cannot verify admin rights. Please try again.", show_alert=True
+        )
+    result = execute(
+        factory,
+        "telegram",
+        chat.id,
+        None,
+        user.id,
+        user.full_name,
+        True,
+        action,
+        ident,
+        sole_admin=sole,
+    )
+    if result.startswith(("#", "↩")):
+        await query.answer("Approved" if action == "approve" else "Sent back")
+        await query.edit_message_reply_markup(reply_markup=None)
+    else:
+        await query.answer(result[:190], show_alert=True)

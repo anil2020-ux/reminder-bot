@@ -190,7 +190,7 @@ class PrivateFlow(unittest.IsolatedAsyncioTestCase):
         await self.tap("Edit Task")
         await self.tap("Kitchen")
         await self.tap("Status")
-        await self.tap("Done")
+        await self.tap("Skipped")
         self.assertIn("Telegram group preview", self.screen)
         self.assertIn("Bob", self.screen)
         with self.db() as session:
@@ -202,3 +202,33 @@ class PrivateFlow(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 session.scalars(select(Delivery)).one().channel, "telegram_skipped"
             )
+
+    async def test_report_and_review_privately(self):
+        execute(
+            self.db,
+            "telegram",
+            -123,
+            None,
+            1,
+            "Alice",
+            True,
+            "add",
+            f"title=Dishes assigned=1 due={self.day}T18:00",
+        )
+        self.role.status = "member"
+        await self.open()
+        await self.tap("Report done")
+        await self.tap("Dishes")
+        await self.tap("Send for verification")
+        self.assertIn("Waiting", self.screen)
+        self.role.status = "administrator"
+        self.user.id = 2
+        self.context.user_data = {}
+        self.context.bot.get_chat_administrators = AsyncMock(
+            return_value=[NS(user=self.user)]
+        )
+        await self.open()
+        await self.tap("Reviews")
+        await self.tap("Dishes")
+        await self.tap("Approve")
+        self.assertIn("verified", self.screen)
