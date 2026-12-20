@@ -1,0 +1,153 @@
+import unittest
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
+
+from sqlalchemy import select
+
+from bot.commands import execute
+from bot.db import Delivery, Task, database
+from bot.scheduler import collect
+from bot.telegram import build
+
+
+class PrivateFlow(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.db = database("sqlite://")
+        self.app = build(self.db, "123:test")
+        self.user = NS(id=1, full_name="Alice", is_bot=False)
+        self.msg = NS(text="/menu", sender_chat=None, reply_text=AsyncMock())
+        self.update = NS(
+            effective_user=self.user,
+            effective_chat=NS(type="private", id=1),
+            effective_message=self.msg,
+        )
+        self.role = NS(status="administrator")
+        self.context = NS(
+            user_data={},
+            bot=NS(
+                get_chat_member=AsyncMock(return_value=self.role),
+                get_chat=AsyncMock(return_value=NS(title="Home")),
+            ),
+        )
+        for uid, name in [(1, "Alice"), (2, "Bob")]:
+            execute(self.db, "telegram", -123, None, uid, name, True, "join")
+        execute(
+            self.db,
+            "telegram",
+            -123,
+            None,
+            1,
+            "Alice",
+            True,
+            "settings",
+            "timezone=UTC",
+        )
+        self.day = str(datetime.now(UTC).date() + timedelta(days=2))
+
+    async def open(self):
+        self.msg.text = "/menu"
+        await self.app.handlers[0][-1].callback(self.update, self.context)
+
+    @property
+    def screen(self):
+        return self.msg.reply_text.call_args.args[0]
+
+    def buttons(self):
+        markup = self.msg.reply_text.call_args.kwargs["reply_markup"]
+        return {b.text: b.callback_data for row in markup.inline_keyboard for b in row}
+
+    async def tap(self, text):
+        buttons = self.buttons()
+        matches = [token for label, token in buttons.items() if text in label]
+        self.assertEqual(len(matches), 1, (self.screen, buttons, text))
+        self.update.callback_query = NS(data=matches[0], answer=AsyncMock())
+        await self.app.handlers[1][0].callback(self.update, self.context)
+
+    async def type_text(self, text):
+        self.msg.text = text
+        await self.app.handlers[1][1].callback(self.update, self.context)
+
+    async def draft(self):
+        await self.open()
+        await self.tap("Create Task")
+        await self.type_text("Kitchen cleaning")
+        await self.tap("Bob")
+        await self.tap("Alice")
+        await self.tap("Continue")
+        await self.tap("Daily")
+        await self.type_text(self.day)
+        await self.type_text("25:67")
+        self.assertIn("Use a time", self.screen)
+        await self.type_text("8:00 PM")
+        await self.tap("1 hour before +")
+        self.assertIn("Bob → Alice", self.screen)
+        with self.db() as s:
+            self.assertIsNone(s.scalar(select(Task)))
+
+    async def test_create_remind_edit_delete(self):
+        await self.draft()
+        await self.tap("Save")
+        await self.app.handlers[1][0].callback(self.update, self.context)
+        self.assertIn("Old button", self.update.callback_query.answer.call_args.args[0])
+        with self.db() as s:
+            t = s.scalars(select(Task)).one()
+            self.assertEqual(t.owner.name, "Bob")
+            self.assertEqual(t.recurrence, "daily")
+            self.assertEqual(t.offsets, [3600, 0])
+            due = t.due
+            self.assertEqual(datetime.fromtimestamp(due, UTC).hour, 20)
+        collect(self.db, due - 3600)
+        with self.db() as s:
+            row = s.scalars(select(Delivery)).one()
+            self.assertEqual(row.payload["recipient"], -123)
+            self.assertIn("tg://user?id=2", row.payload["text"])
+        await self.tap("Menu")
+        await self.tap("Edit Task")
+        await self.tap("Kitchen")
+        await self.tap("Task name")
+        await self.type_text("Bob's dishes")
+        await self.tap("Save")
+        await self.tap("Menu")
+        await self.tap("Delete Task")
+        await self.tap("Bob's dishes")
+        await self.tap("Confirm deletion")
+        with self.db() as s:
+            self.assertIsNone(s.scalar(select(Task)))
+
+    async def test_admin_revoked_and_member_removed(self):
+        await self.draft()
+        self.role.status = "member"
+        await self.tap("Save")
+        self.assertIn("admin required", self.screen)
+        with self.db() as s:
+            self.assertIsNone(s.scalar(select(Task)))
+        await self.tap("Menu")
+        self.assertFalse(any("Create" in label for label in self.buttons()))
+        await self.tap("My Tasks")
+        self.assertIn("No matching", self.screen)
+        self.role.status = "left"
+        await self.tap("Menu")
+        self.assertIn("Cannot verify", self.screen)
+
+    async def test_group_selection_and_settings(self):
+        execute(self.db, "telegram", -456, None, 1, "Alice", True, "join")
+
+        async def lookup(chat):
+            return NS(title="Office" if chat == -456 else "Home")
+
+        self.context.bot.get_chat.side_effect = lookup
+        await self.open()
+        await self.tap("Home")
+        await self.tap("Members")
+        self.assertIn("Bob", self.screen)
+        await self.tap("Menu")
+        await self.tap("Settings")
+        await self.tap("Timezone")
+        await self.type_text("America/Chicago")
+        await self.tap("Menu")
+        self.assertIn("America/Chicago", self.screen)
+        await self.tap("Switch group")
+        await self.tap("Office")
+        await self.tap("Members")
+        self.assertNotIn("Bob", self.screen)

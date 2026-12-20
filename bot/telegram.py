@@ -1,13 +1,17 @@
+from functools import partial
+
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import Forbidden, TelegramError
 from telegram.ext import (
     Application,
+    CallbackQueryHandler,
     ChatMemberHandler,
     CommandHandler,
     MessageHandler,
     filters,
 )
 
+from . import private as private_menu
 from .commands import execute, group_for, observe
 from .db import DM
 from .scheduler import ClosedDM
@@ -66,7 +70,24 @@ def build(factory, token):
         if cmd == "start" and private:
             with factory.begin() as s:
                 s.merge(DM(id=user.id))
-            await msg.reply_text("Private reminders enabled. Use /join in your group.")
+            await msg.reply_text("Private reminders enabled.")
+            preferred = (
+                int(raw)
+                if raw.startswith("-")
+                and raw[1:].isascii()
+                and raw[1:].isdigit()
+                and len(raw) <= 19
+                else None
+            )
+            await private_menu.Menu(factory, update, context).groups(preferred)
+            return
+        if cmd in ("menu", "cancel"):
+            if private:
+                await private_menu.Menu(factory, update, context).groups()
+            else:
+                await msg.reply_text(
+                    f"Open your private menu: https://t.me/{context.bot.username}?start={chat_id}"
+                )
             return
         if private:
             ident, _, raw = raw.strip().partition(" ")
@@ -78,7 +99,7 @@ def build(factory, token):
                 or len(ident) > 19
             ):
                 await msg.reply_text(
-                    "Use group commands in the group. Admins: /settings -GROUP_ID options"
+                    "Use /menu to manage tasks. Admins: /settings -GROUP_ID options"
                 )
                 return
             chat_id = int(ident)
@@ -136,6 +157,8 @@ def build(factory, token):
         CommandHandler(
             [
                 "start",
+                "menu",
+                "cancel",
                 "join",
                 "tasks",
                 "mytasks",
@@ -149,6 +172,20 @@ def build(factory, token):
             handle,
             filters=filters.UpdateType.MESSAGE,
         )
+    )
+    app.add_handler(
+        CallbackQueryHandler(partial(private_menu.button, factory), pattern=r"^menu:"),
+        group=1,
+    )
+    app.add_handler(
+        MessageHandler(
+            filters.ChatType.PRIVATE
+            & filters.UpdateType.MESSAGE
+            & filters.TEXT
+            & ~filters.COMMAND,
+            partial(private_menu.reply, factory),
+        ),
+        group=1,
     )
     return app
 

@@ -74,7 +74,15 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
     async def test_welcome_and_fanout(self):
         app = telegram.build(self.f, "123:test")
         discord.Client(self.f)
-        ctx = NS(bot=NS(username="examplebot", send_message=AsyncMock()))
+        ctx = NS(
+            user_data={},
+            bot=NS(
+                username="examplebot",
+                send_message=AsyncMock(),
+                get_chat_member=AsyncMock(return_value=NS(status="member")),
+                get_chat=AsyncMock(return_value=NS(title="Home")),
+            ),
+        )
         event = NS(
             chat=NS(type="group", id=-100),
             old_chat_member=NS(status="left"),
@@ -129,7 +137,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             NS(
                 effective_chat=NS(type="private", id=1),
                 effective_message=msg,
-                effective_user=NS(id=1, is_bot=False),
+                effective_user=NS(id=1, is_bot=False, full_name="Alice"),
             ),
             ctx,
         )

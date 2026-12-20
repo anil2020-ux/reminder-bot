@@ -50,6 +50,37 @@ SMTP alone can deliver existing tasks. Restart after changing credentials.
   recipient** in To. Obtain consent before adding addresses. Each reminder
   uses one multipart plain text and HTML message.
 
+## Private Telegram menu
+
+Already running on Windows? Stop the bot with Ctrl+C in PowerShell. From
+the repository folder run these commands. Keep your current .env and database.
+
+```powershell
+git pull --ff-only origin main
+.\.venv\Scripts\python.exe -m bot
+```
+
+1. Make the bot a group admin so it can verify membership. Tap **Start bot**
+   in the welcome message and press Start. Alternatively, send /join in
+   the group once, then /start in the bot's private chat. Use /menu there
+   to return. If you belong to several groups, tap the one you want.
+2. As a group admin, choose **Create Task**. Type the name and tap people
+   in rotation order. Tap again to remove a person. Choose **Continue**,
+   a repeat schedule, the first date, the local time and reminder timing.
+   You can type a date like 2030-08-10 and a time like 8:00 PM.
+3. Check the group, timezone and rotation before tapping **Save**.
+   The conversation stays private. Scheduled reminders still go to the
+   configured destinations. Use **Members** to check who can be assigned.
+   Anyone missing can send /join in the group.
+4. **Edit Task** changes one field at a time. **Delete Task** requires
+   confirmation. **Settings** lets admins change the timezone, reminders
+   and channels. Regular members can use **View Tasks** and **My Tasks**.
+   Existing group commands still work.
+
+Only buttons in the latest menu are active. Send /cancel or /menu to
+discard an unfinished task. Restarting clears unfinished menus. Saved
+tasks remain in the database.
+
 ## Admin setup
 
 Discord examples use the options field of /settings (ephemeral).
