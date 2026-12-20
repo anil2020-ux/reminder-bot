@@ -101,7 +101,9 @@ class PrivateFlow(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(datetime.fromtimestamp(due, UTC).hour, 20)
         collect(self.db, due - 3600)
         with self.db() as s:
-            row = s.scalars(select(Delivery)).one()
+            created, row = s.scalars(select(Delivery).order_by(Delivery.id))
+            self.assertEqual(created.channel, "telegram_created")
+            self.assertIn("Kitchen", created.payload["text"])
             self.assertEqual(row.payload["recipient"], -123)
             self.assertIn("tg://user?id=2", row.payload["text"])
         await self.tap("Menu")
@@ -194,13 +196,18 @@ class PrivateFlow(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Telegram group preview", self.screen)
         self.assertIn("Bob", self.screen)
         with self.db() as session:
-            self.assertIsNone(session.scalar(select(Delivery)))
+            self.assertEqual(
+                session.scalars(select(Delivery)).one().channel, "telegram_created"
+            )
         execute(self.db, "telegram", -123, None, 1, "Alice", True, "skip", "1")
         await self.tap("Save")
         self.assertIn("turn changed", self.screen)
         with self.db() as session:
             self.assertEqual(
-                session.scalars(select(Delivery)).one().channel, "telegram_skipped"
+                session.scalars(select(Delivery).where(Delivery.state == "queued"))
+                .one()
+                .channel,
+                "telegram_skipped",
             )
 
     async def test_report_and_review_privately(self):

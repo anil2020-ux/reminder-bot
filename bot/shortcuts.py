@@ -7,7 +7,8 @@ from telegram.error import TelegramError
 
 from .commands import execute
 from .db import Settings, Task
-from .encouragement import destination, turn_key
+from .encouragement import destination
+from .notifications import turn_key
 from .telegram_ui import card
 
 MENU_BUTTON = "📋 Task menu"

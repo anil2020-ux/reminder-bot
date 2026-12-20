@@ -66,6 +66,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         collect(self.f, NOW + 3600)
         with self.f() as s:
             rows = list(s.scalars(select(Delivery).order_by(Delivery.id)))
+            self.assertEqual(rows.pop(0).state, "cancelled")
             self.assertEqual([r.offset for r in rows], [1800, 0])
             self.assertIn(
                 'Assigned to <b><a href="tg://user?id=2">B</a></b>',
@@ -132,7 +133,8 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
                     msg = email.message(data)
                 self.assertEqual(msg["To"], "a@example.com, b@example.com")
                 self.assertNotIn("Bcc", msg)
-                self.assertEqual(msg["Subject"], "[Reminder] Wash dishes - 2030-01-31")
+                label = "New task" if sent.count("email") == 1 else "Reminder"
+                self.assertEqual(msg["Subject"], f"[{label}] Wash dishes - 2030-01-31")
                 self.assertIn("&lt;clean&gt;", msg.get_body("html").get_content())
                 self.assertIn("<clean>", msg.get_body("plain").get_content())
 
@@ -179,7 +181,8 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             task = session.get(Task, 1)
             self.assertEqual(task.due, NOW + 4 * 86400)
             self.assertEqual(task.owner.name, "B")
-            row = session.scalars(select(Delivery)).one()
+            creation, row = session.scalars(select(Delivery).order_by(Delivery.id))
+            self.assertEqual((creation.channel, creation.offset), ("email", 3600))
             self.assertEqual((row.channel, row.offset), ("email", 0))
             self.assertIn("Alice", row.payload["text"])
 
@@ -203,7 +206,10 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*worker.jobs)
             self.assertEqual(sender.await_count, count)
         with self.f() as session:
-            self.assertEqual(session.scalars(select(Delivery)).one().state, "failed")
+            self.assertEqual(
+                list(session.scalars(select(Delivery.state).order_by(Delivery.id))),
+                ["cancelled", "failed"],
+            )
 
     async def test_group_thanks_go_to_original_owner(self):
         self.add("recurrence=daily")
@@ -227,7 +233,8 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.cmd("edit", "1 status=skipped")
         self.cmd("edit", "1 status=skipped")
         with self.f() as session:
-            delivery = session.scalars(select(Delivery)).one()
+            creation, delivery = session.scalars(select(Delivery).order_by(Delivery.id))
+            self.assertEqual(creation.state, "cancelled")
             self.assertEqual(delivery.channel, "telegram_skipped")
             self.assertEqual(delivery.state, "queued")
             self.assertIn("Skipped", delivery.payload["text"])
@@ -276,7 +283,11 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             rows = list(session.scalars(select(Delivery).order_by(Delivery.id)))
             self.assertEqual(
                 [(r.channel, r.state) for r in rows],
-                [("telegram_pending", "cancelled"), ("telegram_skipped", "queued")],
+                [
+                    ("telegram_created", "cancelled"),
+                    ("telegram_pending", "cancelled"),
+                    ("telegram_skipped", "queued"),
+                ],
             )
 
     async def test_recovery_replaces_stale_posts(self):
@@ -292,6 +303,43 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sender.await_args.args[0], "telegram_pending")
         self.assertIn("Report done", sender.await_args.args[1]["text"])
         self.assertIn("turn", sender.await_args.args[1])
+
+    async def test_public_creation_combines_immediate_reminder(self):
+        self.cmd("settings", "timezone=America/Chicago enabled=telegram,email")
+        result = execute(
+            self.f,
+            "telegram",
+            -100,
+            None,
+            1,
+            "Alice",
+            True,
+            "add",
+            'title="Trash & recycling" assigned=1 due=2030-01-31T03:00 offsets=1h,0',
+            group_reply=True,
+        )
+        self.assertEqual(result, "")
+        sender = AsyncMock(return_value=None)
+        worker = Worker(self.f, dict.fromkeys(["telegram", "email"], sender))
+        for _ in range(2):
+            await worker.tick()
+            await asyncio.gather(*worker.jobs)
+        self.assertCountEqual(
+            [call.args[0] for call in sender.await_args_list], ["telegram", "email"]
+        )
+        for call in sender.await_args_list:
+            channel, data = call.args
+            self.assertEqual(data["event"], "created")
+            self.assertIn("3:00 AM CST", data["text"])
+            self.assertIn("One time", data["text"])
+            self.assertIn("No next turn", data["text"])
+            if channel == "telegram":
+                self.assertIn("Trash &amp; recycling", data["text"])
+            else:
+                with patch.dict(os.environ, SMTP_FROM="bot@example.com"):
+                    msg = email.message(data)
+                self.assertIn("[New task]", msg["Subject"])
+                self.assertIn("Hi everyone!", msg.get_body("html").get_content())
 
     async def test_notification_lifecycle(self):
         code = self.cmd("settings", "code").split()[-1]
@@ -319,6 +367,25 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
                 ],
                 events,
             )
+            if "created" in events:
+                groups = {c: d for c, d in calls if c.endswith("_created")}
+                self.assertEqual(
+                    set(groups),
+                    {"telegram_created", "discord_created", "email_created"},
+                )
+                self.assertEqual(groups["telegram_created"]["recipient"], -100)
+                self.assertIn("<@10>", groups["discord_created"]["text"])
+                for d in groups.values():
+                    for text in (
+                        "Hi everyone!",
+                        "Wash dishes",
+                        "Jan 31, 2030",
+                        "9:00 AM UTC",
+                        "Daily",
+                        "Next person",
+                        "B",
+                    ):
+                        self.assertIn(text, d["text"])
             for data in emails:
                 with patch.dict(os.environ, SMTP_FROM="bot@example.com"):
                     msg = email.message(data)
@@ -334,7 +401,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("Feb 1", dict(data["fields"])["Next due"])
             self.assertTrue(any(c.startswith("telegram") for c, d in calls))
 
-        await check("assignment")
+        await check("created")
         self.now.return_value = NOW
         await check("reminder")
         self.now.return_value += 3600
@@ -378,7 +445,9 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.cmd("settings", "member id=2 email=-")
         self.cmd("settings", "member id=3 email=c@example.com")
         mail = AsyncMock(return_value=None)
-        worker = Worker(self.f, {"email": mail})
+        worker = Worker(
+            self.f, {"email": mail, "telegram": AsyncMock(return_value=None)}
+        )
         await worker.tick()
         await asyncio.gather(*worker.jobs)
         mail.assert_awaited_once()

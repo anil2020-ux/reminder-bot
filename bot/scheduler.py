@@ -5,8 +5,15 @@ import time
 from sqlalchemy import select
 
 from .db import DM, Delivery, Task
-from .encouragement import HOUR, destination, enqueue, message, request_review, turn_key
-from .notifications import format_payload, recipients, snapshot, still_valid
+from .encouragement import HOUR, destination, enqueue, message, request_review
+from .notifications import (
+    format_payload,
+    latest_offset,
+    recipients,
+    snapshot,
+    still_valid,
+    turn_key,
+)
 from .tasks import advance, local
 from .telegram_ui import card
 
@@ -89,8 +96,7 @@ def collect(factory, now):
                     task.processed = False
                     advance(task, now)
                 continue
-            offsets = task.offsets if task.offsets is not None else task.group.offsets
-            offset = min((x for x in offsets if task.due - x <= now), default=None)
+            offset = latest_offset(task, now)
             if offset is not None:
                 sent = set(
                     s.scalars(

@@ -81,6 +81,10 @@ keyboard. New groups get it automatically. In private, open the bot from
 - **Private** — Task menu, My tasks, Report done, Skip turn, All tasks,
   Switch group and Cancel. Admins also get Create, Edit, Delete, Reviews,
   Members and Settings. Select the group first if you belong to several.
+- **New tasks** — saving a task announces it once to each enabled Telegram
+  group, linked Discord channel and group email list. The announcement
+  includes the assignee, local date and time, repeat schedule and next person.
+  It covers any reminder already due. Later rotations keep their usual wording.
 - **Assignments** — members who have started the bot get an actionable DM
   when assigned a new turn. If a reminder is already due, it doubles as the
   assignment message. Other members can use the group keyboard immediately.

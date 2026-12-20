@@ -175,6 +175,7 @@ def execute(
     ui=None,
     sole_admin=False,
     expected_turn=None,
+    group_reply=False,
 ):
     describe = ui.card if ui else summary
     try:
@@ -325,7 +326,15 @@ def execute(
                 or action == "approve"
                 or fields.get("status") == "skipped"
             ):
-                assignment(s, task, now)
+                assignment(s, task, now, created=action == "add")
+            if (
+                group_reply
+                and action == "add"
+                and task.status == "pending"
+                and destination(task)
+            ):
+                # The queued announcement is also the public confirmation.
+                return ""
             return ui.result(action, task) if ui else summary(task)
     except ValueError as exc:
         return ui.notice(str(exc)) if ui else str(exc)

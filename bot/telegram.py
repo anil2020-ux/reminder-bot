@@ -257,6 +257,7 @@ def build(factory, token):
             action,
             raw,
             ui=telegram_ui,
+            group_reply=not private,
         )
         for page in telegram_ui.pages(result):
             await msg.reply_text(

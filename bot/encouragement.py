@@ -5,7 +5,7 @@ from html import escape
 from sqlalchemy import select
 
 from .db import DM, Delivery
-from .notifications import broadcast, enabled
+from .notifications import announce_creation, broadcast, enabled, turn_key
 from .telegram_ui import card
 
 HOUR = 3600
@@ -154,18 +154,17 @@ def cancel_queued(session, task_id, due):
         row.state = "cancelled"
 
 
-def turn_key(task):
-    return f"{task.id}:{task.due}:{task.owner.id}"
-
-
-def assignment(session, task, now):
+def assignment(session, task, now, *, created=False):
     """Notify opted-in assignees unless a normal reminder is already due."""
     if task.status != "pending":
         return
     person = task.owner
+    if created:
+        announce_creation(session, task, now)
     if task.due - max(task.offsets or task.group.offsets) <= now:
         return
-    broadcast(session, task, "assignment", now, suffix=f"assignment_{person.id}")
+    if not created:
+        broadcast(session, task, "assignment", now, suffix=f"assignment_{person.id}")
     if (
         not destination(task)
         or not person.telegram

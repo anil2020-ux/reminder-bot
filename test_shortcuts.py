@@ -64,8 +64,11 @@ class ShortcutTests(unittest.IsolatedAsyncioTestCase):
         worker = Worker(self.db, {"telegram": send})
         await worker.tick()
         await asyncio.gather(*worker.jobs)
-        self.bot.send_message.assert_awaited_once()
-        call = self.bot.send_message.await_args
+        self.assertEqual(self.bot.send_message.await_count, 2)
+        calls = {c.args[0]: c for c in self.bot.send_message.await_args_list}
+        self.assertIn("Hi everyone!", calls[-123].args[1])
+        self.assertIn("Person 2", calls[-123].args[1])
+        call = calls[1]
         self.assertEqual(call.args[0], 1)
         done, skip = call.kwargs["reply_markup"].inline_keyboard[0]
         self.assertEqual((done.text, skip.text), (shortcuts.DONE, shortcuts.SKIP))
@@ -80,7 +83,9 @@ class ShortcutTests(unittest.IsolatedAsyncioTestCase):
     async def test_group_skip_and_stale_button(self):
         self.add()
         with self.db() as session:
-            self.assertIsNone(session.scalar(select(Delivery)))
+            created = session.scalars(select(Delivery)).one()
+            self.assertEqual(created.channel, "telegram_created")
+            self.assertEqual(created.payload["recipient"], -123)
         buttons = shortcuts.picker(self.db, -123, 1, "skip", False)
         self.assertEqual(shortcuts.picker(self.db, -123, 2, "report", False), [])
         prompt = await self.click(buttons[0].callback_data)
@@ -102,7 +107,8 @@ class ShortcutTests(unittest.IsolatedAsyncioTestCase):
         with self.db() as session:
             rows = list(session.scalars(select(Delivery)))
             self.assertCountEqual(
-                [r.channel for r in rows], ["telegram", "telegram_pending"]
+                [r.channel for r in rows],
+                ["telegram_created", "telegram", "telegram_pending"],
             )
             for row in rows:
                 await telegram.send(self.bot, row.channel, row.payload)

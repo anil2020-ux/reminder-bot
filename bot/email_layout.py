@@ -6,6 +6,7 @@ from .notifications import LABELS
 
 # Status is also written in full, so the color is never the only cue.
 COLORS = {
+    "created": ("#204e9b", "#eaf1ff"),
     "assignment": ("#204e9b", "#eaf1ff"),
     "reminder": ("#214e98", "#eaf1ff"),
     "pending": ("#9d341d", "#fff0e9"),
