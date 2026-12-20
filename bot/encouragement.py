@@ -4,7 +4,8 @@ from html import escape
 
 from sqlalchemy import select
 
-from .db import Delivery
+from .db import DM, Delivery
+from .telegram_ui import card
 
 HOUR = 3600
 NUDGES = (
@@ -42,10 +43,10 @@ def message(task, status, hour=0):
     if status == "returned":
         heading = "↩️ Please take another look"
         note = "Your admin asked for another pass. You’ve got this! 💪"
-        footer = f"Report again with <code>/done {task.id}</code> when ready."
+        footer = "Tap Report done when you’re ready."
     elif status == "pending":
         heading = "⏳ Still pending"
-        footer = f"<code>/done {task.id}</code>  ·  <code>/skip {task.id}</code>"
+        footer = "Tap Report done or Skip turn below."
         note = NUDGES[(hour - 1) % len(NUDGES)]
     else:
         heading = "✅ Done" if status == "done" else "⏭ Skipped"
@@ -71,6 +72,9 @@ def enqueue(session, task, status, now, hour=0):
     )
     if exists is not None:
         return
+    payload = {"recipient": chat, "text": message(task, status, hour)}
+    if status in ("pending", "returned"):
+        payload["turn"] = turn_key(task)
     session.add(
         Delivery(
             task_id=task.id,
@@ -78,7 +82,7 @@ def enqueue(session, task, status, now, hour=0):
             channel=channel,
             offset=-hour * HOUR,
             retry_at=now,
-            payload={"recipient": chat, "text": message(task, status, hour)},
+            payload=payload,
         )
     )
 
@@ -126,3 +130,41 @@ def cancel_queued(session, task_id, due):
         )
     ):
         row.state = "cancelled"
+
+
+def turn_key(task):
+    return f"{task.id}:{task.due}:{task.owner.id}"
+
+
+def assignment(session, task, now):
+    """Notify opted-in assignees unless a normal reminder is already due."""
+    if task.status != "pending" or not destination(task):
+        return
+    person = task.owner
+    if not person.telegram or not session.get(DM, person.telegram):
+        return
+    if task.due - max(task.offsets or task.group.offsets) <= now:
+        return
+    channel = f"telegram_assignment_{person.id}"
+    if session.scalar(
+        select(Delivery.id).where(
+            Delivery.task_id == task.id,
+            Delivery.due == task.due,
+            Delivery.channel == channel,
+        )
+    ):
+        return
+    session.add(
+        Delivery(
+            task_id=task.id,
+            due=task.due,
+            offset=0,
+            channel=channel,
+            retry_at=now,
+            payload={
+                "recipient": person.telegram,
+                "turn": turn_key(task),
+                "text": "📌 <b>Your new turn</b>\n\n" + card(task),
+            },
+        )
+    )

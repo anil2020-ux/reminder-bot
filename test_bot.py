@@ -290,7 +290,8 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*worker.jobs)
         sender.assert_awaited_once()
         self.assertEqual(sender.await_args.args[0], "telegram_pending")
-        self.assertIn("/done 1", sender.await_args.args[1]["text"])
+        self.assertIn("Report done", sender.await_args.args[1]["text"])
+        self.assertIn("turn", sender.await_args.args[1])
 
     async def test_approval_reminders_and_rejection(self):
         self.add("recurrence=daily")

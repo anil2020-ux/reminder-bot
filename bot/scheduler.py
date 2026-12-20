@@ -5,7 +5,7 @@ import time
 from sqlalchemy import select
 
 from .db import DM, Delivery, Task
-from .encouragement import HOUR, destination, enqueue, message, request_review
+from .encouragement import HOUR, destination, enqueue, message, request_review, turn_key
 from .tasks import advance, local
 from .telegram_ui import card
 
@@ -52,6 +52,7 @@ def payload(t, channel, recipient):
         if channel.startswith("telegram")
         else "\n".join(lines),
         "mention": p.discord,
+        **({"turn": turn_key(t)} if channel.startswith("telegram") else {}),
     }
 
 
@@ -149,6 +150,25 @@ class Worker:
                     # A queued pre-restart reminder is superseded by the hourly check-in.
                     row.state = "cancelled"
                     return
+                if row.payload.get("turn"):
+                    task = s.get(Task, row.task_id)
+                    if (
+                        not task
+                        or task.status != "pending"
+                        or not destination(task)
+                        or turn_key(task) != row.payload["turn"]
+                    ):
+                        row.state = "cancelled"
+                        return
+                    private = row.channel == "telegram_dm" or row.channel.startswith(
+                        "telegram_assignment_"
+                    )
+                    if private and (
+                        task.owner.telegram != row.payload["recipient"]
+                        or not s.get(DM, row.payload["recipient"])
+                    ):
+                        row.state = "cancelled"
+                        return
                 if row.channel.startswith("telegram_review_"):
                     task = s.get(Task, row.task_id)
                     if (
@@ -205,7 +225,10 @@ class Worker:
                 state = (
                     "failed" if isinstance(exc, ClosedDM) or attempt >= 4 else "queued"
                 )
-                if isinstance(exc, ClosedDM) and channel == "telegram_dm":
+                if isinstance(exc, ClosedDM) and (
+                    channel == "telegram_dm"
+                    or channel.startswith("telegram_assignment_")
+                ):
                     with self.factory.begin() as s:
                         dm = s.get(DM, recipient)
                         if dm:

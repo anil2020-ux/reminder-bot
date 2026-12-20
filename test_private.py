@@ -265,3 +265,33 @@ class PrivateFlow(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Admin", self.screen)
         self.assertIsNone(self.context.user_data["menu"]["step"])
         self.assertEqual(self.context.user_data["menu"]["fields"], {})
+
+    async def test_private_bottom_controls_follow_role_and_confirm_skip(self):
+        from bot.shortcuts import SKIP
+
+        await self.open()
+        admin = self.msg.reply_text.await_args_list[0].kwargs["reply_markup"].keyboard
+        self.assertTrue(any("Reviews" in b.text for row in admin for b in row))
+        execute(
+            self.db,
+            "telegram",
+            -123,
+            None,
+            1,
+            "Alice",
+            True,
+            "add",
+            f"title=Dishes assigned=1 due={self.day}T18:00",
+        )
+        self.role.status = "member"
+        self.msg.reply_text.reset_mock()
+        self.msg.text = SKIP
+        await self.app.handlers[0][-1].callback(self.update, self.context)
+        member = self.msg.reply_text.await_args_list[0].kwargs["reply_markup"].keyboard
+        self.assertFalse(any("Reviews" in b.text for row in member for b in row))
+        await self.tap("Dishes")
+        with self.db() as s:
+            self.assertEqual(s.get(Task, 1).status, "pending")
+        await self.tap("Confirm skip")
+        with self.db() as s:
+            self.assertEqual(s.get(Task, 1).status, "skipped")

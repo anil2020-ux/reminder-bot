@@ -10,6 +10,7 @@ from sqlalchemy import select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 
+from . import shortcuts
 from . import telegram_ui as ui
 from .commands import execute, observe
 from .db import Group, Member, Settings, Task
@@ -61,6 +62,7 @@ class Menu:
         self.msg = update.effective_message
         self.edit_message = None
         self.bot = context.bot
+        self.user_data = context.user_data
         self.state = context.user_data.setdefault("menu", {})
 
     async def show(self, text, choices=(), step=None, home=True, columns=1):
@@ -91,7 +93,7 @@ class Menu:
             else:
                 await self.msg.reply_text(part, do_quote=False, **options)
 
-    async def groups(self, preferred=None):
+    async def groups(self, preferred=None, next_action="home"):
         self.state.clear()
         with self.factory() as s:
             ids = list(
@@ -114,7 +116,10 @@ class Menu:
                     continue
                 info = await self.bot.get_chat(chat)
                 choices.append(
-                    (info.title or str(chat), ("select", chat, info.title or str(chat)))
+                    (
+                        info.title or str(chat),
+                        ("select", chat, info.title or str(chat), next_action),
+                    )
                 )
             except TelegramError:
                 continue
@@ -122,7 +127,7 @@ class Menu:
             return await self.dispatch(choices[0][1])
         if not choices:
             return await self.show(
-                "No verified groups yet. Send /join in your group, make the bot an admin, then send /menu here.",
+                "No verified groups yet. Tap Join in your group, make the bot an admin, then tap Task menu here.",
                 home=False,
             )
         await self.show(
@@ -141,7 +146,7 @@ class Menu:
             return False
         return None
 
-    def command(self, action, raw="", *, sole_admin=False):
+    def command(self, action, raw="", *, sole_admin=False, expected_turn=None):
         return execute(
             self.factory,
             "telegram",
@@ -154,6 +159,7 @@ class Menu:
             raw,
             ui=ui,
             sole_admin=sole_admin,
+            expected_turn=expected_turn,
         )
 
     async def dispatch(self, action, value=None):
@@ -162,7 +168,7 @@ class Menu:
             return await self.groups()
         if isinstance(action, tuple) and action[0] == "select":
             st.update(chat=action[1], name=action[2])
-            action = "home"
+            action = action[3]
         if "chat" not in st:
             return await self.groups()
         try:
@@ -172,14 +178,23 @@ class Menu:
         if self.admin is None:
             st.clear()
             return await self.show(
-                "Cannot verify membership. Check bot admin rights and send /menu.",
+                "Cannot verify membership. Check bot admin rights and tap Task menu.",
                 home=False,
             )
+        role_key = "admin" if self.admin else "member"
+        if self.user_data.get("keyboard") != role_key:
+            rows = shortcuts.PRIVATE + (shortcuts.ADMIN if self.admin else [])
+            await self.msg.reply_text(
+                shortcuts.MENU_HINT,
+                reply_markup=shortcuts.keyboard(rows),
+                do_quote=False,
+            )
+            self.user_data["keyboard"] = role_key
         with self.factory.begin() as s:
             cfg = s.scalar(select(Settings).where(Settings.telegram == st["chat"]))
             if not cfg:
                 return await self.show(
-                    "Group no longer linked. Send /menu.", home=False
+                    "Group no longer linked. Tap Task menu.", home=False
                 )
             group = s.get(Group, cfg.group_id)
             if action == "home":
@@ -237,7 +252,7 @@ class Menu:
             )
         if isinstance(action, tuple) and action[0] == "browse":
             _, action, value = action
-        if action == "report" or (action == "reviews" and self.admin):
+        if action in ("report", "skip") or (action == "reviews" and self.admin):
             reviewing = action == "reviews"
             with self.factory() as session:
                 tasks = session.scalars(
@@ -251,20 +266,42 @@ class Menu:
                 choices = [
                     (
                         f"#{t.id} {t.title}",
-                        ("inspect", t.id, t.due, t.review.id if reviewing else None),
+                        (
+                            "inspect",
+                            t.id,
+                            t.due,
+                            t.review.id if reviewing else None,
+                            action,
+                            t.owner.id,
+                        ),
                     )
                     for t in tasks
                     if reviewing
-                    or (t.owner.telegram == self.user.id and destination(t))
+                    or (
+                        (
+                            t.owner.telegram == self.user.id
+                            or (self.admin and action == "skip")
+                        )
+                        and destination(t)
+                    )
                 ]
-            title = "🔎 Admin reviews" if reviewing else "✅ Report done"
+            title = {
+                "reviews": "🔎 Admin reviews",
+                "skip": "⏭ Skip turn",
+                "report": "✅ Report done",
+            }[action]
             hint = "Select a task." if choices else "Nothing waiting here."
             return await self.page(f"<b>{title}</b>\n{hint}", choices, 0)
         if isinstance(action, tuple) and action[0] == "inspect":
-            _, tid, due, rid = action
+            _, tid, due, rid, mode, owner = action
             with self.factory() as session:
                 t = session.get(Task, tid)
-                if not t or t.group_id != self.group_id or t.due != due:
+                if (
+                    not t
+                    or t.group_id != self.group_id
+                    or t.due != due
+                    or t.owner.id != owner
+                ):
                     return await self.show("This turn changed. Please reopen the menu.")
                 if rid and self.admin and t.review and t.review.id == rid:
                     buttons = [
@@ -273,35 +310,40 @@ class Menu:
                     ]
                     hint = "Check the work before approving."
                 elif (
+                    mode == "skip"
+                    and t.status == "pending"
+                    and destination(t)
+                    and (self.admin or t.owner.telegram == self.user.id)
+                ):
+                    buttons = [("Confirm skip", ("submit", tid, due, owner, "skip"))]
+                    hint = (
+                        "Skip this turn? A repeating task will move to the next turn."
+                    )
+                elif (
                     not rid
                     and t.status == "pending"
                     and t.owner.telegram == self.user.id
                     and destination(t)
                 ):
-                    buttons = [("Send for verification", ("submit", tid, due))]
+                    buttons = [
+                        ("Send for verification", ("submit", tid, due, owner, "done"))
+                    ]
                     hint = "Finished? An admin will verify this turn."
                 else:
                     return await self.show("This review is unavailable.")
                 text = ui.card(t, detail=True)
             return await self.show(text + "\n\n" + hint, buttons)
         if isinstance(action, tuple) and action[0] == "submit":
-            _, tid, due = action
-            with self.factory() as session:
-                t = session.get(Task, tid)
-                if (
-                    not t
-                    or t.due != due
-                    or t.group_id != self.group_id
-                    or not destination(t)
-                ):
-                    return await self.show("This turn changed. Please reopen the menu.")
-            return await self.show(self.command("done", str(tid)))
+            _, tid, due, owner, operation = action
+            return await self.show(
+                self.command(operation, str(tid), expected_turn=(due, owner))
+            )
         if (
             isinstance(action, tuple)
             and action[0] == "page"
             and not self.admin
             and all(
-                item[1][0] == "inspect" and item[1][-1] is None for item in action[2]
+                item[1][0] == "inspect" and item[1][3] is None for item in action[2]
             )
         ):
             return await self.page(*action[1:])
@@ -518,7 +560,7 @@ class Menu:
             return await self.page(
                 prefix
                 + "Choose one person or tap several in turn order. Tap again to remove.\n\n"
-                + (order or "Ask missing people to /join in the group."),
+                + (order or "Ask missing people to tap Join in the group."),
                 people,
                 0,
                 [("Continue", ("input", "assigned", ",".join(chosen)))]
@@ -654,7 +696,9 @@ async def button(factory, update, context):
     menu = Menu(factory, update, context)
     action = menu.state.get("actions", {}).get(query.data)
     if action is None:
-        return await query.answer("Old button. Use the latest message or /menu.")
+        return await query.answer(
+            "Old button. Use the latest message or tap Task menu."
+        )
     await query.answer()
     menu.state["actions"] = {}
     menu.edit_message = query.edit_message_text
@@ -665,5 +709,5 @@ async def reply(factory, update, context):
     menu = Menu(factory, update, context)
     step = menu.state.get("step")
     if not step:
-        return await menu.msg.reply_text("Send /menu to manage tasks.")
+        return await menu.msg.reply_text("Tap Task menu to manage tasks.")
     await menu.dispatch(step, menu.msg.text.strip())

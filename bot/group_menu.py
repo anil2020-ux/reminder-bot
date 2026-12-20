@@ -9,6 +9,8 @@ from telegram import InlineKeyboardMarkup
 from telegram.error import BadRequest
 
 from .db import Settings, Task, Turn
+from .encouragement import destination
+from .shortcuts import turn_buttons, turn_key
 from .telegram_ui import card
 
 PAGE_SIZE = 4
@@ -35,6 +37,8 @@ def render(factory, chat, username, view="all", page=0, task_id=0):
         if task_id:
             task = session.scalar(query.where(Task.id == task_id))
             text = card(task, detail=True) if task else "Task no longer available."
+            if task and task.status == "pending" and destination(task):
+                rows.append(turn_buttons(turn_key(task)))
             rows.append([link("‹ Back to list", view, page)])
         else:
             now = int(time.time())

@@ -31,7 +31,7 @@ class BoardTest(unittest.IsolatedAsyncioTestCase):
         )
         cmd("add", "title=Rent assigned=2 due=2030-01-03T08:00")
         cmd("add", "title=Secret assigned=3 due=2030-01-05T08:00", -2)
-        self.ctx = NS(bot=NS(username="testbot"))
+        self.ctx = NS(chat_data={}, bot=NS(username="testbot"))
         self.msg = NS(text="/menu", sender_chat=None, reply_text=AsyncMock())
         self.update = NS(
             effective_chat=NS(type="supergroup", id=-1),

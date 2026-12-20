@@ -1,6 +1,6 @@
 from functools import partial
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import Forbidden, TelegramError
 from telegram.ext import (
     Application,
@@ -11,17 +11,16 @@ from telegram.ext import (
     filters,
 )
 
-from . import group_menu, telegram_ui
+from . import group_menu, shortcuts, telegram_ui
 from . import private as private_menu
 from .commands import execute, group_for, observe
 from .db import DM
 from .scheduler import ClosedDM
+from .shortcuts import MENU_HINT
 
-MENU_BUTTON = "📋 Task menu"
-MENU_KEYBOARD = ReplyKeyboardMarkup(
-    [[MENU_BUTTON]], resize_keyboard=True, is_persistent=True, one_time_keyboard=False
-)
-MENU_HINT = "Tap 📋 Task menu below to open your tasks anytime."
+MENU_BUTTON = shortcuts.MENU_BUTTON
+MENU_KEYBOARD = shortcuts.keyboard(shortcuts.GROUP)
+PRIVATE_KEYBOARD = shortcuts.keyboard(shortcuts.PRIVATE)
 
 
 def build(factory, token):
@@ -45,7 +44,7 @@ def build(factory, token):
         url = f"https://t.me/{context.bot.username}?start={chat.id}"
         await context.bot.send_message(
             chat.id,
-            f"👋 <b>Welcome to your task board</b>\n\n/join to register for turns\n/menu to see what’s due and who’s next\n\nTap <b>Start bot</b> to get private reminders.\n<i>Group ID</i>  <code>{chat.id}</code>",
+            f"👋 <b>Welcome to your task board</b>\n\nTap Join to register for turns\nTap Task menu to see what’s due and who’s next\n\nTap <b>Start bot</b> to get private reminders.\n<i>Group ID</i>  <code>{chat.id}</code>",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(
                 [
@@ -82,21 +81,89 @@ def build(factory, token):
             return
         chat = update.effective_chat
         private = chat.type == "private"
-        shortcut = msg.text == MENU_BUTTON
+        shortcut = shortcuts.ACTIONS.get(msg.text)
+        if shortcut and private:
+            menu = private_menu.Menu(factory, update, context)
+            if shortcut in ("home", "groups") or "chat" not in menu.state:
+                await menu.groups(
+                    next_action="home" if shortcut == "groups" else shortcut
+                )
+            else:
+                menu.state.update(fields={}, task=None, selected=[], timezone=None)
+                await menu.dispatch(shortcut)
+            return
         if shortcut:
             cmd, raw = "menu", ""
+            if shortcut == "join":
+                cmd = "join"
+            elif shortcut == "mine":
+                cmd = "mytasks"
+            elif shortcut == "private":
+                return await msg.reply_text(
+                    "Open your personal dashboard and admin tools.",
+                    do_quote=False,
+                    reply_markup=InlineKeyboardMarkup(
+                        [
+                            [
+                                InlineKeyboardButton(
+                                    "🔒 Open private menu",
+                                    url=f"https://t.me/{context.bot.username}?start={chat.id}",
+                                )
+                            ]
+                        ]
+                    ),
+                )
+            elif shortcut in ("report", "skip"):
+                admin = False
+                if shortcut == "skip":
+                    try:
+                        admin = (
+                            await context.bot.get_chat_member(chat.id, user.id)
+                        ).status in ("administrator", "creator")
+                    except TelegramError:
+                        pass
+                buttons = shortcuts.picker(factory, chat.id, user.id, shortcut, admin)
+                if not buttons:
+                    return await msg.reply_text(
+                        "No pending turns available.", do_quote=False
+                    )
+                for start in range(0, len(buttons), 20):
+                    await msg.reply_text(
+                        "Choose a task to report done."
+                        if shortcut == "report"
+                        else "Choose a turn to skip.",
+                        do_quote=False,
+                        reply_markup=InlineKeyboardMarkup(
+                            [[b] for b in buttons[start : start + 20]]
+                        ),
+                    )
+                return
         else:
             cmd, _, raw = msg.text.partition(" ")
             cmd = cmd.split("@")[0][1:].lower()
-        if not shortcut and (cmd == "menu" or (cmd == "start" and not private)):
+        if not private and (
+            cmd == "start"
+            or (
+                cmd == "menu"
+                and (
+                    not shortcut
+                    or (shortcut == "home" and not context.chat_data.get("keyboard"))
+                )
+            )
+        ):
             await msg.reply_text(MENU_HINT, reply_markup=MENU_KEYBOARD, do_quote=False)
+            context.chat_data["keyboard"] = True
+        if private and cmd == "menu":
+            context.user_data.pop("keyboard", None)
         chat_id = chat.id
         if cmd == "start" and private:
             with factory.begin() as s:
                 s.merge(DM(id=user.id))
             await msg.reply_text(
-                "🔔 Private reminders are on. " + MENU_HINT, reply_markup=MENU_KEYBOARD
+                "🔔 Private reminders are on. " + MENU_HINT,
+                reply_markup=PRIVATE_KEYBOARD,
             )
+            context.user_data["keyboard"] = "member"
             preferred = (
                 int(raw)
                 if raw.startswith("-")
@@ -111,7 +178,10 @@ def build(factory, token):
             if private:
                 await private_menu.Menu(factory, update, context).groups()
             elif cmd == "menu":
-                text, markup = group_menu.render(factory, chat_id, context.bot.username)
+                view = shortcut if shortcut in group_menu.VIEWS else "all"
+                text, markup = group_menu.render(
+                    factory, chat_id, context.bot.username, view
+                )
                 await msg.reply_text(
                     text,
                     do_quote=False,
@@ -130,13 +200,13 @@ def build(factory, token):
                 or len(ident) > 19
             ):
                 await msg.reply_text(
-                    "Use /menu to manage tasks. Admins: /settings -GROUP_ID options"
+                    "Tap Task menu to manage tasks. Admins can choose Settings."
                 )
                 return
             chat_id = int(ident)
         elif cmd == "start":
             await msg.reply_text(
-                "👋 <b>Group tasks</b>\n\n/join to register\n/menu to browse tasks\n/mytasks to check your turns",
+                "👋 <b>Group tasks</b>\n\nTap Join to register, Task menu to browse, or My tasks to see your turns.",
                 parse_mode="HTML",
                 do_quote=False,
                 reply_markup=InlineKeyboardMarkup(
@@ -193,6 +263,33 @@ def build(factory, token):
                 page, parse_mode="HTML", do_quote=False, disable_web_page_preview=True
             )
 
+    async def restore_keyboard(update, context):
+        query = update.callback_query
+        await query.answer()
+        private = update.effective_chat.type == "private"
+        if private:
+            context.user_data["keyboard"] = "member"
+        else:
+            context.chat_data["keyboard"] = True
+        await query.message.reply_text(
+            MENU_HINT,
+            do_quote=False,
+            reply_markup=PRIVATE_KEYBOARD if private else MENU_KEYBOARD,
+        )
+        if private:
+            await private_menu.Menu(factory, update, context).groups()
+        else:
+            text, markup = group_menu.render(
+                factory, update.effective_chat.id, context.bot.username
+            )
+            await query.message.reply_text(
+                text,
+                do_quote=False,
+                parse_mode="HTML",
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+
     app.add_handler(ChatMemberHandler(welcome, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(ChatMemberHandler(track, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(
@@ -229,7 +326,7 @@ def build(factory, token):
             & filters.UpdateType.MESSAGE
             & filters.TEXT
             & ~filters.COMMAND
-            & ~filters.Text([MENU_BUTTON]),
+            & ~filters.Text(shortcuts.PRIVATE_LABELS),
             partial(private_menu.reply, factory),
         ),
         group=1,
@@ -248,18 +345,39 @@ def build(factory, token):
     app.add_handler(
         MessageHandler(
             filters.UpdateType.MESSAGE
-            & (filters.ChatType.PRIVATE | filters.ChatType.GROUPS)
-            & filters.Text([MENU_BUTTON]),
+            & (
+                (filters.ChatType.PRIVATE & filters.Text(shortcuts.PRIVATE_LABELS))
+                | (filters.ChatType.GROUPS & filters.Text(shortcuts.GROUP_LABELS))
+            ),
             handle,
         ),
         group=1,
+    )
+    app.add_handler(
+        CallbackQueryHandler(
+            partial(shortcuts.act, factory),
+            pattern=r"^turn:(done|skip|confirm|cancel):[1-9][0-9]{0,17}:[0-9]{1,12}:[1-9][0-9]{0,17}$",
+        ),
+        group=1,
+    )
+    app.add_handler(
+        CallbackQueryHandler(restore_keyboard, pattern=r"^shortcuts:open$"), group=1
     )
     return app
 
 
 async def send(bot, channel, data):
     try:
-        markup = None
+        markup = (
+            InlineKeyboardMarkup(
+                [
+                    shortcuts.turn_buttons(data["turn"]),
+                    [InlineKeyboardButton(MENU_BUTTON, callback_data="shortcuts:open")],
+                ]
+            )
+            if data.get("turn")
+            else None
+        )
         if "review" in data:
             ident = data["review"]
             markup = InlineKeyboardMarkup(
@@ -278,7 +396,7 @@ async def send(bot, channel, data):
             data["recipient"], data["text"], parse_mode="HTML", reply_markup=markup
         )
     except Forbidden as exc:
-        if channel == "telegram_dm":
+        if channel == "telegram_dm" or channel.startswith("telegram_assignment_"):
             raise ClosedDM from exc
         raise
 

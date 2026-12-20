@@ -52,16 +52,28 @@ SMTP alone can deliver existing tasks. Restart after changing credentials.
 
 ## Bottom shortcut on mobile and desktop
 
-Send /menu once in an existing group to display **📋 Task menu** for everyone.
-New groups get the keyboard when the bot joins. In private chat, press Start
-or send /menu once. Tap the button to open the board in the group or the
-private dashboard in a DM. Opening the dashboard discards an unfinished form.
+Tap the previous **Task menu** button once after updating to load the new
+keyboard. New groups get it automatically. In private, open the bot from
+**Private menu** and press **Start**. No slash command is needed.
 
-Telegram decides where the reply keyboard appears. If hidden, tap the
-keyboard icon beside the message box. A tap sends the button label as a
-normal message visible to the chat. In groups, make the bot an admin or
-turn off privacy mode so it receives that text. Send /menu to restore
-the keyboard if another bot replaces it. Existing commands still work.
+- **Group** — Task menu, My tasks, Report done, Skip turn, Upcoming, Overdue,
+  Rotations, Join and Private menu. Group taps and results are visible to everyone.
+- **Private** — Task menu, My tasks, Report done, Skip turn, All tasks,
+  Switch group and Cancel. Admins also get Create, Edit, Delete, Reviews,
+  Members and Settings. Select the group first if you belong to several.
+- **Assignments** — members who have started the bot get an actionable DM
+  when assigned a new turn. If a reminder is already due, it doubles as the
+  assignment message. Other members can use the group keyboard immediately.
+  Group task details, reminders and follow-ups have Report done and Skip
+  turn buttons. Reporting submits the turn for review. Skipping requires
+  confirmation. A button for an old turn cannot change a later turn.
+
+If the keyboard is hidden, tap the keyboard icon beside the message box.
+Telegram sends button labels as normal chat messages. Make the bot an
+admin or disable privacy mode so the group shortcuts reach it. Use the
+existing commands as a fallback, including /menu to restore the keyboard
+if another bot replaces it. Shortcuts leave unfinished forms. You still
+type custom values such as titles, names, and dates.
 
 ## Shared Telegram menu
 
@@ -72,9 +84,8 @@ timezone and shows the current assignee, next person, status and recurrence.
 Overdue includes unfinished Telegram turns, including repeats.
 
 Navigation changes the shared message for everyone. Pin the message for easy
-access and tap **Refresh** on a list to fetch the latest changes. Use **My
-tasks & private menu** to open the bot privately and press Start if prompted.
-Group buttons only browse tasks. Existing permissions for commands still apply.
+access and tap **Refresh** on a list to fetch the latest changes. Use **Open private menu** to open the bot privately and press Start if prompted.
+Task actions enforce the same permissions as commands.
 
 ## Private Telegram menu
 

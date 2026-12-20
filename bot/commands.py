@@ -6,7 +6,13 @@ from sqlalchemy import select
 
 from .db import Delivery, Group, Member, Review, Settings, Task
 from .email import address
-from .encouragement import cancel_queued, destination, enqueue, request_review
+from .encouragement import (
+    assignment,
+    cancel_queued,
+    destination,
+    enqueue,
+    request_review,
+)
 from .tasks import advance, channels, edit, label, local, member, number, offsets, zone
 
 
@@ -168,6 +174,7 @@ def execute(
     *,
     ui=None,
     sole_admin=False,
+    expected_turn=None,
 ):
     describe = ui.card if ui else summary
     try:
@@ -179,7 +186,7 @@ def execute(
             s.flush()
             if action == "join":
                 if ui:
-                    return f"✅ <b>You’re registered</b> · Member #{actor.id}\nOpen /menu to see the group’s tasks."
+                    return f"✅ <b>You’re registered</b> · Member #{actor.id}\nTap Task menu to see the group’s tasks."
                 return f"Joined as member #{actor.id}."
             if action == "list":
                 query = select(Task).where(Task.group_id == g.id).order_by(Task.due)
@@ -204,6 +211,7 @@ def execute(
                     return "\n\n".join(ui.member(p) for p in g.members) or "No members."
                 message = settings(s, g, platform, args, now, channel)
                 return ui.notice(message) if ui else message
+            old_owner = None
             if action == "add":
                 fields = parse(args)
                 if not {"title", "due", "assigned"} <= fields.keys():
@@ -230,6 +238,12 @@ def execute(
                     task = s.get(Task, number(args[0]))
                 if not task or task.group_id != g.id:
                     raise ValueError("Unknown task.")
+                if expected_turn and (
+                    task.status != "pending"
+                    or not destination(task)
+                    or (task.due, task.owner.id) != expected_turn
+                ):
+                    raise ValueError("This turn has changed. Open Task menu.")
                 if not admin and actor != task.owner:
                     raise ValueError("Only the assignee or an admin can do this.")
                 if action == "delete":
@@ -290,9 +304,8 @@ def execute(
                     and fields.get("status") == "done"
                     and destination(task)
                 ):
-                    raise ValueError(
-                        "The assignee must report completion with /done first."
-                    )
+                    raise ValueError("The assignee must tap Report done first.")
+                old_owner = task.owner.id
                 previous_due = task.due
                 previous_status = task.status
                 edit(s, task, fields, now)
@@ -307,6 +320,12 @@ def execute(
             if task.status != "pending":
                 advance(task, now, rotate_once=bool(destination(task)))
             s.flush()
+            if (
+                old_owner != task.owner.id
+                or action == "approve"
+                or fields.get("status") == "skipped"
+            ):
+                assignment(s, task, now)
             return ui.result(action, task) if ui else summary(task)
     except ValueError as exc:
         return ui.notice(str(exc)) if ui else str(exc)
