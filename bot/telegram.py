@@ -11,6 +11,7 @@ from telegram.ext import (
     filters,
 )
 
+from . import group_menu
 from . import private as private_menu
 from .commands import execute, group_for, observe
 from .db import DM
@@ -35,9 +36,16 @@ def build(factory, token):
         url = f"https://t.me/{context.bot.username}?start={chat.id}"
         await context.bot.send_message(
             chat.id,
-            f"I track shared tasks and rotating turns. Use /join and /tasks. Tap Start bot for private reminders. Group ID: {chat.id}",
+            f"I track shared tasks and rotating turns. Use /join and /menu. Tap Start bot for private reminders. Group ID: {chat.id}",
             reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton("Start bot", url=url)]]
+                [
+                    [InlineKeyboardButton("Start bot", url=url)],
+                    [
+                        InlineKeyboardButton(
+                            "📋 Group tasks", callback_data="board:open"
+                        )
+                    ],
+                ]
             ),
         )
 
@@ -84,9 +92,10 @@ def build(factory, token):
         if cmd in ("menu", "cancel"):
             if private:
                 await private_menu.Menu(factory, update, context).groups()
-            else:
+            elif cmd == "menu":
+                text, markup = group_menu.render(factory, chat_id, context.bot.username)
                 await msg.reply_text(
-                    f"Open your private menu: https://t.me/{context.bot.username}?start={chat_id}"
+                    text, reply_markup=markup, disable_web_page_preview=True
                 )
             return
         if private:
@@ -185,6 +194,10 @@ def build(factory, token):
             & ~filters.COMMAND,
             partial(private_menu.reply, factory),
         ),
+        group=1,
+    )
+    app.add_handler(
+        CallbackQueryHandler(partial(group_menu.button, factory), pattern=r"^board:"),
         group=1,
     )
     return app

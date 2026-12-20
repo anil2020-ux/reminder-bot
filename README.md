@@ -50,6 +50,19 @@ SMTP alone can deliver existing tasks. Restart after changing credentials.
   recipient** in To. Obtain consent before adding addresses. Each reminder
   uses one multipart plain text and HTML message.
 
+## Shared Telegram menu
+
+Send /menu in the group or tap **Group tasks** in a new welcome message.
+Anyone can browse **All tasks**, **Upcoming**, **Overdue**, and **Rotations**.
+Tap a title for its description and turn order. The board uses the group's
+timezone and shows the current assignee, next person, status and recurrence.
+Repeating tasks advance when due, so overdue items are normally one-offs.
+
+Navigation changes the shared message for everyone. Pin the message for easy
+access and tap **Refresh** on a list to fetch the latest changes. Use **My
+tasks & private menu** to open the bot privately and press Start if prompted.
+Group buttons only browse tasks. Existing permissions for commands still apply.
+
 ## Private Telegram menu
 
 Already running on Windows? Stop the bot with Ctrl+C in PowerShell. From
