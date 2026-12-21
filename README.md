@@ -264,3 +264,18 @@ use a private test group with consenting recipients, link accounts, enable
 all three channels, start Telegram DMs, and create a one-off task due in
 two minutes with offsets=0. Check both chat mentions, both DMs and one
 email with the full To list.
+
+## Restart an existing Android installation
+
+Open Termux:Boot once. In Termux, from the folder containing your existing
+`.env` and `.venv`, run `python phone.py install`. This installs
+`~/.termux/boot/start-bot.sh` and starts the bot in the current session.
+An existing different script is left alone. Check it before installing a
+second launcher. Keep the laptop copy stopped.
+
+Use `python phone.py status` in another Termux session to check the process.
+Verify connectivity separately with **Task menu** in Telegram.
+Use `python phone.py` to start again after a manual stop. Ctrl+C in the
+foreground stops this run. The launcher retries unexpected exits after 30
+seconds. Android can still terminate Termux itself. Allow background battery
+use for Termux and Termux:Boot and test after rebooting and unlocking.
